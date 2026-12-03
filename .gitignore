@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Build & plugin release artifacts
+dist/
+build/
+*.zip
+
+# Sample / test spatial outputs
+*.gpkg
+*.xlsx
+*.csv
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,17 @@
+[general]
+name=TopoAudit
+qgisMinimumVersion=3.22
+qgisMaximumVersion=3.99
+description=Multi-format Spatial Data Auditor & Topology Validator with live Map Canvas error preview.
+version=2.0.0
+author=TopoAudit Contributors
+email=topoaudit@example.com
+about=TopoAudit provides comprehensive multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, and active QGIS project layers) and high-performance PyQGIS Native topology validation with live Map Canvas error preview, zoom-and-flash navigation, and CRS-preserving GeoPackage/Excel export.
+tracker=https://github.com/topoaudit/topoaudit/issues
+repository=https://github.com/topoaudit/topoaudit
+tags=topology,audit,qc,quality control,geodatabase,gdb,geopackage,validation,vector
+category=Vector
+icon=icon.svg
+experimental=True
+deprecated=False
+hasProcessingProvider=no
