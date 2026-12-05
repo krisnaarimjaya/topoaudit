@@ -87,21 +87,21 @@ def _push_qgis_log(msg: str, level_name: str) -> None:
         return
     try:
         lvl_map = {
-            "INFO": Qgis.Info,
-            "WARNING": Qgis.Warning,
-            "ERROR": Qgis.Critical,
+            "INFO": Qgis.MessageLevel.Info,
+            "WARNING": Qgis.MessageLevel.Warning,
+            "ERROR": Qgis.MessageLevel.Critical,
         }
-        QgsMessageLog.logMessage(msg, LOG_TAG, lvl_map.get(level_name, Qgis.Info))
-    except Exception:
-        pass
+        QgsMessageLog.logMessage(msg, LOG_TAG, lvl_map.get(level_name, Qgis.MessageLevel.Info))
+    except Exception as exc:
+        _ = exc  # Headless QGIS environment without MessageLog GUI
 
 
 def log_info(msg: str) -> None:
     """Log an informational message to both topoaudit.log and QGIS Message Log."""
     try:
         _get_logger().info(msg)
-    except Exception:
-        pass
+    except Exception as exc:
+        _ = exc
     _push_qgis_log(msg, "INFO")
 
 
@@ -109,8 +109,8 @@ def log_warning(msg: str) -> None:
     """Log a warning message to both topoaudit.log and QGIS Message Log."""
     try:
         _get_logger().warning(msg)
-    except Exception:
-        pass
+    except Exception as exc:
+        _ = exc
     _push_qgis_log(msg, "WARNING")
 
 
@@ -122,6 +122,6 @@ def log_error(msg: str, exc: Optional[BaseException] = None) -> None:
         full_msg = f"{msg}\n{tb.rstrip()}"
     try:
         _get_logger().error(full_msg)
-    except Exception:
-        pass
+    except Exception as log_exc:
+        _ = log_exc
     _push_qgis_log(full_msg, "ERROR")

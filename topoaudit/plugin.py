@@ -50,7 +50,7 @@ class TopoAuditPlugin:
         if self.dock_widget is None:
             self.dock_widget = TopoAuditDockWidget(self.iface, self.iface.mainWindow())
             self.dock_widget.visibilityChanged.connect(self._on_dock_visibility_changed)
-            self.iface.addDockWidget(Qt.RightDockWidgetArea, self.dock_widget)
+            self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_widget)
 
         if checked:
             self.dock_widget.show()

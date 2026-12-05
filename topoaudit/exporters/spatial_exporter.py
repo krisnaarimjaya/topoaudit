@@ -146,15 +146,15 @@ def export_errors_to_geopackage(errors: List[TopologyError], output_gpkg_path: s
         opts.driverName = "GPKG"
         opts.layerName = mem_layer.name()
         opts.actionOnExistingFile = (
-            QgsVectorFileWriter.CreateOrOverwriteFile
+            QgsVectorFileWriter.ActionOnExistingFile.CreateOrOverwriteFile
             if idx == 0
-            else QgsVectorFileWriter.CreateOrOverwriteLayer
+            else QgsVectorFileWriter.ActionOnExistingFile.CreateOrOverwriteLayer
         )
 
         err_code, err_msg, _, _ = QgsVectorFileWriter.writeAsVectorFormatV3(
             mem_layer, output_gpkg_path, ctx, opts
         )
-        if err_code != QgsVectorFileWriter.NoError:
+        if err_code != QgsVectorFileWriter.WriterError.NoError:
             return False, f"Failed writing layer '{mem_layer.name()}': {err_msg}"
         written_names.append(f"{mem_layer.name()} ({mem_layer.featureCount()})")
 

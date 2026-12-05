@@ -100,7 +100,7 @@ class OgcValidityRule(BaseTopologyRule):
                 continue
 
             if not geom_2d.isGeosValid():
-                val_errors = geom_2d.validateGeometry(QgsGeometry.ValidatorGeos)
+                val_errors = geom_2d.validateGeometry(QgsGeometry.ValidationMethod.ValidatorGeos)
                 if val_errors:
                     for verr in val_errors:
                         err_geom = (
@@ -204,12 +204,12 @@ class MustBeSinglePartRule(BaseTopologyRule):
 
             fid = feat.id()
             gtype = QgsWkbTypes.geometryType(geom.wkbType())
-            is_line = gtype == QgsWkbTypes.LineGeometry
+            is_line = gtype == QgsWkbTypes.GeometryType.LineGeometry
 
             # Merge touching line parts before emitting multipart error geometries
             if is_line:
                 merged = ctx.forward(geom).mergeLines()
-                report_parts = explode_geometry(merged, QgsWkbTypes.LineGeometry)
+                report_parts = explode_geometry(merged, QgsWkbTypes.GeometryType.LineGeometry)
             else:
                 report_parts = [ctx.forward(p) for p in raw_parts]
 
@@ -309,12 +309,12 @@ class DuplicateVerticesRule(BaseTopologyRule):
             gtype = QgsWkbTypes.geometryType(g_metric.wkbType())
 
             coord_sequences = []
-            if gtype == QgsWkbTypes.PolygonGeometry:
+            if gtype == QgsWkbTypes.GeometryType.PolygonGeometry:
                 polys = g_metric.asMultiPolygon() if g_metric.isMultipart() else [g_metric.asPolygon()]
                 for poly in polys:
                     for ring in poly:
                         coord_sequences.append((ring, True))
-            elif gtype == QgsWkbTypes.LineGeometry:
+            elif gtype == QgsWkbTypes.GeometryType.LineGeometry:
                 lines = g_metric.asMultiPolyline() if g_metric.isMultipart() else [g_metric.asPolyline()]
                 for line in lines:
                     coord_sequences.append((line, False))

@@ -73,7 +73,7 @@ def _merge_line_geoms(segs: List[QgsGeometry], tol: float) -> List[QgsGeometry]:
         return [segs[0]] if segs[0].length() > tol else []
     collected = QgsGeometry.collectGeometry(segs)
     merged = collected.mergeLines()
-    return [p for p in explode_geometry(merged, QgsWkbTypes.LineGeometry) if p.length() > tol]
+    return [p for p in explode_geometry(merged, QgsWkbTypes.GeometryType.LineGeometry) if p.length() > tol]
 
 
 def _resolve_field_names(layer: QgsVectorLayer, raw_fields: str) -> List[str]:
@@ -600,7 +600,7 @@ class LineIntersectRule(BaseTopologyRule):
                         if not inter or inter.isEmpty():
                             continue
 
-                        line_parts = explode_geometry(inter, QgsWkbTypes.LineGeometry)
+                        line_parts = explode_geometry(inter, QgsWkbTypes.GeometryType.LineGeometry)
                         overlap_segs = _merge_line_geoms(line_parts, tol)
                         for seg in overlap_segs:
                             local_hits.append(
@@ -608,7 +608,7 @@ class LineIntersectRule(BaseTopologyRule):
                             )
 
                         eps_b = endpoints_map[fid_b]
-                        for pt_geom in explode_geometry(inter, QgsWkbTypes.PointGeometry):
+                        for pt_geom in explode_geometry(inter, QgsWkbTypes.GeometryType.PointGeometry):
                             if any(ov.distance(pt_geom) <= tol for ov in overlap_segs):
                                 continue
                             pt = pt_geom.asPoint()
@@ -623,7 +623,8 @@ class LineIntersectRule(BaseTopologyRule):
                             local_hits.append(
                                 (fid_a, fid_b, f"Line intersects FID {fid_b} at interior point", pt_geom)
                             )
-                    except Exception:
+                    except Exception as exc:
+                        _ = exc
                         continue
             return local_hits
 
@@ -739,10 +740,11 @@ class LineOverlapRule(BaseTopologyRule):
                         inter = geom_a.intersection(geom_b)
                         if not inter or inter.isEmpty():
                             continue
-                        line_parts = explode_geometry(inter, QgsWkbTypes.LineGeometry)
+                        line_parts = explode_geometry(inter, QgsWkbTypes.GeometryType.LineGeometry)
                         for seg in _merge_line_geoms(line_parts, min_ov_len):
                             local_hits.append((fid_a, fid_b, seg))
-                    except Exception:
+                    except Exception as exc:
+                        _ = exc
                         continue
             return local_hits
 
@@ -850,13 +852,13 @@ def _analyze_self_intersections(
                     continue
 
                 # 1D self-overlap (even between adjacent segments folding back!)
-                for lp in explode_geometry(inter, QgsWkbTypes.LineGeometry):
+                for lp in explode_geometry(inter, QgsWkbTypes.GeometryType.LineGeometry):
                     if lp.length() > tol:
                         overlap_segs.append(lp)
 
                 # 0D self-intersection point (skip normal shared vertex of adjacent segments)
                 if not is_adjacent:
-                    for pt_g in explode_geometry(inter, QgsWkbTypes.PointGeometry):
+                    for pt_g in explode_geometry(inter, QgsWkbTypes.GeometryType.PointGeometry):
                         pt = pt_g.asPoint()
                         # Standard 'Must Not Self-Intersect' allows endpoint touches
                         # (closed loops, P-loops, multipart endpoint touches); only interior-interior
@@ -869,7 +871,8 @@ def _analyze_self_intersections(
                         # Deduplicate intersection points within tolerance
                         if not _is_near_any(pt.x(), pt.y(), raw_points, tol_sq):
                             raw_points.append((pt.x(), pt.y()))
-            except Exception:
+            except Exception as exc:
+                _ = exc
                 continue
 
     merged_overlaps = _merge_line_geoms(overlap_segs, tol)

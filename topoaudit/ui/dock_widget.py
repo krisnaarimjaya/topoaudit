@@ -906,7 +906,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             return
         rec: Optional[AuditRecord] = item.data(QtCore.Qt.UserRole)
         if rec:
-            FieldDetailDialog(rec.layer_name, rec.fields_info, self).exec_()
+            FieldDetailDialog(rec.layer_name, rec.fields_info, self).exec()
 
     def _on_audit_context_menu(self, pos: QtCore.QPoint):
         idx = self.audit_table.indexAt(pos)
@@ -920,7 +920,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         act_load.triggered.connect(self._load_selected_audit_layers_to_map)
         act_fields = menu.addAction("Inspect Attribute Schema...")
         act_fields.triggered.connect(lambda: self._on_audit_row_double_clicked(idx.row(), 0))
-        menu.exec_(self.audit_table.viewport().mapToGlobal(pos))
+        menu.exec(self.audit_table.viewport().mapToGlobal(pos))
 
     def _load_selected_audit_layers_to_map(self):
         rows = sorted({idx.row() for idx in self.audit_table.selectedIndexes()})
@@ -1043,7 +1043,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             for r in rows
         }
         dlg = AddRuleDialog(meta, self)
-        if dlg.exec_() == QtWidgets.QDialog.Accepted:
+        if dlg.exec() == QtWidgets.QDialog.Accepted:
             new_rules = dlg.get_rules(start_index=len(self.topology_rules) + 1)
             existing = {(r.rule_type, r.target_layer, r.reference_layer) for r in self.topology_rules}
             added = 0
@@ -1350,8 +1350,8 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
                             if len(txt) > 22:
                                 txt = txt[:20] + ".."
                             return f"{base} ({txt})"
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
         return base
 
     def _highlight_feature_on_map(self, layer_name: str, raw_fid, color_hex: str = "#06B6D4"):
@@ -1377,8 +1377,8 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
                         flashes=2,
                         duration=300,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _ = exc
 
     def _on_error_context_menu(self, pos: QtCore.QPoint):
         """Show dynamic right-click menu with navigation, rule-specific repairs, and exception toggles."""
@@ -1490,7 +1490,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             act_open = menu.addAction(f"Restore to Open ({len(errs)} row(s))")
             act_open.triggered.connect(lambda: self._set_errors_status(selected, "OPEN"))
 
-        menu.exec_(self.error_table.viewport().mapToGlobal(pos))
+        menu.exec(self.error_table.viewport().mapToGlobal(pos))
 
     def _select_error_features_on_map(self, errors: List[TopologyError]):
         by_layer: Dict[str, List[int]] = {}

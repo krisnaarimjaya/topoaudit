@@ -4,9 +4,10 @@ Multi-format spatial structure & metadata audit engine for TopoAudit.
 Works on Active QGIS Project layers as well as File/Folder sources (.gdb, .gpkg, .shp, .geojson).
 """
 
+import html
+import logging
 import os
 import re
-import xml.etree.ElementTree as ET
 from typing import Callable, Dict, List, Optional, Tuple
 
 from qgis.core import QgsVectorLayer, QgsWkbTypes
@@ -59,17 +60,12 @@ def _read_gdb_metadata_maps(gdb_path: str) -> Tuple[Dict[str, str], Dict[str, st
                         dataset_map[f_name] = parts[0] if len(parts) > 1 else "-"
 
                 if f_defn and f_name and "<SpatialReference" in f_defn:
-                    try:
-                        root = ET.fromstring(f_defn)
-                        for wkt_elem in root.iter("WKT"):
-                            if wkt_elem.text:
-                                fallback_wkt_map[f_name] = wkt_elem.text
-                                break
-                    except Exception:
-                        pass
+                    wkt_match = re.search(r"<WKT>(.*?)</WKT>", f_defn, re.DOTALL)
+                    if wkt_match and wkt_match.group(1):
+                        fallback_wkt_map[f_name] = html.unescape(wkt_match.group(1).strip())
             ds.ReleaseResultSet(sql)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger("topoaudit_plugin").debug("GDB_Items metadata lookup skipped: %s", exc)
     finally:
         ds = None
 
@@ -128,8 +124,8 @@ def _list_sublayers(source: DataSourceItem) -> List[str]:
                 if lname.lower().startswith("gdb_"):
                     continue
                 layer_names.append(lname)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger("topoaudit_plugin").debug("Sublayer listing failed for %s: %s", source.source_path, exc)
     finally:
         ds = None
 

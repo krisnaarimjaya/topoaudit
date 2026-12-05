@@ -94,7 +94,7 @@ def build_metric_context(layer: QgsVectorLayer) -> MetricTransformContext:
         return MetricTransformContext(src_crs, src_crs, None, None)
 
     # Handle both standard geographic CRS and custom/compound ESRI geographic CRS (e.g. GCS_SRGI2013)
-    is_geo = src_crs.isGeographic() or src_crs.mapUnits() == QgsUnitTypes.DistanceDegrees
+    is_geo = src_crs.isGeographic() or src_crs.mapUnits() == QgsUnitTypes.DistanceUnit.DistanceDegrees
     if not is_geo:
         return MetricTransformContext(src_crs, src_crs, None, None)
 

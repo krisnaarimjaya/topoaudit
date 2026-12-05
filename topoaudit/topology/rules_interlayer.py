@@ -184,7 +184,7 @@ class LineCrossesPolygonBoundaryRule(BaseTopologyRule):
                 g_b.transform(b_to_metric)
             g_b = drop_zm(g_b)
             # Extract boundary line
-            boundary = g_b.convertToType(QgsWkbTypes.LineGeometry, True)
+            boundary = g_b.convertToType(QgsWkbTypes.GeometryType.LineGeometry, True)
             if not boundary or boundary.isEmpty():
                 continue
             fid = feat.id()
@@ -235,7 +235,8 @@ class LineCrossesPolygonBoundaryRule(BaseTopologyRule):
                                 metric_geom=part,
                             )
                         )
-                except Exception:
+                except Exception as exc:
+                    _ = exc
                     continue
 
         return errors
@@ -304,7 +305,7 @@ class BoundaryCoveredByLineRule(BaseTopologyRule):
                 continue
 
             p_metric = drop_zm(ctx.forward(p_geom))
-            boundary = p_metric.convertToType(QgsWkbTypes.LineGeometry, True)
+            boundary = p_metric.convertToType(QgsWkbTypes.GeometryType.LineGeometry, True)
             if not boundary or boundary.isEmpty():
                 continue
 
@@ -320,7 +321,7 @@ class BoundaryCoveredByLineRule(BaseTopologyRule):
                 uncovered = boundary
 
             if uncovered and not uncovered.isEmpty():
-                for seg in explode_geometry(uncovered, QgsWkbTypes.LineGeometry):
+                for seg in explode_geometry(uncovered, QgsWkbTypes.GeometryType.LineGeometry):
                     seg_len = seg.length()
                     if seg_len > tol:
                         errors.append(

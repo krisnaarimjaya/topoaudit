@@ -118,7 +118,7 @@ class PolygonOverlapRule(BaseTopologyRule):
             if const_g is not None and const_g.nCoordinates() > SUBDIVIDE_THRESHOLD:
                 sub = g_metric.subdivide(SUBDIVIDE_MAX_NODES)
                 sub_parts = (
-                    explode_geometry(sub, QgsWkbTypes.PolygonGeometry)
+                    explode_geometry(sub, QgsWkbTypes.GeometryType.PolygonGeometry)
                     if sub and not sub.isEmpty()
                     else []
                 )
@@ -173,10 +173,11 @@ class PolygonOverlapRule(BaseTopologyRule):
                         if not inter or inter.isEmpty():
                             continue
                         pair_key = (fid_a, fid_b) if fid_a < fid_b else (fid_b, fid_a)
-                        for poly_part in explode_geometry(inter, QgsWkbTypes.PolygonGeometry):
+                        for poly_part in explode_geometry(inter, QgsWkbTypes.GeometryType.PolygonGeometry):
                             if poly_part.area() > 0.0:
                                 local_hits.append((pair_key, poly_part))
-                    except Exception:
+                    except Exception as exc:
+                        _ = exc
                         continue
             return local_hits
 
@@ -203,7 +204,7 @@ class PolygonOverlapRule(BaseTopologyRule):
                 final_parts = parts
             else:
                 merged = QgsGeometry.unaryUnion(parts)
-                final_parts = explode_geometry(merged, QgsWkbTypes.PolygonGeometry) if merged and not merged.isEmpty() else parts
+                final_parts = explode_geometry(merged, QgsWkbTypes.GeometryType.PolygonGeometry) if merged and not merged.isEmpty() else parts
 
             for poly_part in final_parts:
                 area = poly_part.area()
@@ -309,7 +310,7 @@ class PolygonGapsRule(BaseTopologyRule):
             if not g_metric.isEmpty():
                 if not g_metric.isGeosValid():
                     g_metric = g_metric.makeValid()
-                for p in explode_geometry(g_metric, QgsWkbTypes.PolygonGeometry):
+                for p in explode_geometry(g_metric, QgsWkbTypes.GeometryType.PolygonGeometry):
                     if not p.isEmpty():
                         poly_geoms.append(p)
 
@@ -323,7 +324,7 @@ class PolygonGapsRule(BaseTopologyRule):
             return errors
 
         gap_idx = 1
-        for poly_part in explode_geometry(merged, QgsWkbTypes.PolygonGeometry):
+        for poly_part in explode_geometry(merged, QgsWkbTypes.GeometryType.PolygonGeometry):
             if is_cancelled():
                 break
             rings = poly_part.asPolygon()

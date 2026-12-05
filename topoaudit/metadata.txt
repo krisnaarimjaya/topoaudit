@@ -3,7 +3,7 @@ name=TopoAudit
 qgisMinimumVersion=3.22
 qgisMaximumVersion=3.99
 description=Multi-format Spatial Data Auditor, High-Performance Topology Validator & Interactive Repair Tool for QGIS.
-version=2.0.0
+version=2.0.1
 author=krisnaarimjaya
 email=krisnaarimjaya@gmail.com
 about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, and active QGIS project layers) and high-performance topology quality control. Includes 15 topology rules with vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters (undershoot radius, overshoot threshold, attribute-aware pseudo nodes, sliver gap area, grade-separated crossings), Undo-safe right-click interactive repair with hover-highlight, multi-threaded adaptive-subdivide engine tested on 1.57M+ polygons, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
@@ -15,8 +15,11 @@ category=Vector
 icon=icon.svg
 experimental=False
 deprecated=False
+supportsQt6=True
 hasProcessingProvider=no
-changelog=2.0.0:
+changelog=2.0.1:
+  - Security hardening for QGIS Plugin Repository Bandit scan (replaced xml.etree.ElementTree with safe regex WKT extraction, removed assert in fixer, cleaned exception handlers).
+  2.0.0:
   - Multi-format Spatial Data Audit (Active QGIS Project, Single File/GDB, Batch Folder) with one-click Load to Map & Excel/CSV reports.
   - 15 PyQGIS Native topology rules with C++ R-tree indexing, multi-threaded chunk execution, and Adaptive Subdivide for million-polygon datasets.
   - Enhanced Add Topology Rule(s) dialog with vector illustrations, multi-select bidirectional cascading geometry filter, and dynamic Advanced Parameters (including multi-select attribute field dropdowns).

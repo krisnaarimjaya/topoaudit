@@ -42,8 +42,8 @@ def classify_wkb_type(wkb_type: int) -> Tuple[str, str, str]:
     Classify a QgsWkbTypes integer into (geom_type_name, geom_category, dimension).
     geom_category is one of: POLYGON, LINE, POINT, TABLE, UNKNOWN.
     """
-    if wkb_type in (QgsWkbTypes.NoGeometry, QgsWkbTypes.Unknown):
-        if wkb_type == QgsWkbTypes.NoGeometry:
+    if wkb_type in (QgsWkbTypes.Type.NoGeometry, QgsWkbTypes.Type.Unknown):
+        if wkb_type == QgsWkbTypes.Type.NoGeometry:
             return "Table (NoGeom)", "TABLE", "Non-Spatial"
         return "Unknown", "UNKNOWN", "2D"
 
@@ -61,13 +61,13 @@ def classify_wkb_type(wkb_type: int) -> Tuple[str, str, str]:
     else:
         dim = "2D"
 
-    if gtype == QgsWkbTypes.PolygonGeometry:
+    if gtype == QgsWkbTypes.GeometryType.PolygonGeometry:
         return display_name, "POLYGON", dim
-    if gtype == QgsWkbTypes.LineGeometry:
+    if gtype == QgsWkbTypes.GeometryType.LineGeometry:
         return display_name, "LINE", dim
-    if gtype == QgsWkbTypes.PointGeometry:
+    if gtype == QgsWkbTypes.GeometryType.PointGeometry:
         return display_name, "POINT", dim
-    if gtype == QgsWkbTypes.NullGeometry:
+    if gtype == QgsWkbTypes.GeometryType.NullGeometry:
         return "Table (NoGeom)", "TABLE", "Non-Spatial"
     return display_name, "UNKNOWN", dim
 
@@ -137,7 +137,7 @@ def get_active_qgis_vector_layers() -> List[QgsVectorLayer]:
     if not project:
         return layers
     for lyr in project.mapLayers().values():
-        if isinstance(lyr, QgsVectorLayer) and lyr.type() == QgsMapLayer.VectorLayer and lyr.isValid():
+        if isinstance(lyr, QgsVectorLayer) and lyr.type() == QgsMapLayer.LayerType.VectorLayer and lyr.isValid():
             # Skip TopoAudit's own generated error preview layers
             if lyr.customProperty("topoaudit_error_layer"):
                 continue

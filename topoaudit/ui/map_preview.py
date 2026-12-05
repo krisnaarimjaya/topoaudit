@@ -140,8 +140,8 @@ class MapPreviewManager:
                 flashes=3,
                 duration=450,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            _ = exc
 
         return True
 

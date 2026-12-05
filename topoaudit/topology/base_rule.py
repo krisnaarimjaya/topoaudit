@@ -93,11 +93,11 @@ def geom_centroid_xy(geom: QgsGeometry) -> Tuple[Optional[float], Optional[float
 def geom_type_label(geom: QgsGeometry) -> str:
     """Normalize QgsGeometry flat type to 'Point', 'LineString', or 'Polygon'."""
     gtype = QgsWkbTypes.geometryType(geom.wkbType())
-    if gtype == QgsWkbTypes.PointGeometry:
+    if gtype == QgsWkbTypes.GeometryType.PointGeometry:
         return "Point"
-    if gtype == QgsWkbTypes.LineGeometry:
+    if gtype == QgsWkbTypes.GeometryType.LineGeometry:
         return "LineString"
-    if gtype == QgsWkbTypes.PolygonGeometry:
+    if gtype == QgsWkbTypes.GeometryType.PolygonGeometry:
         return "Polygon"
     return "Point"
 
@@ -113,7 +113,7 @@ def explode_geometry(geom: QgsGeometry, target_geom_type: Optional[int] = None) 
     parts: List[QgsGeometry] = []
     flat_type = QgsWkbTypes.flatType(geom.wkbType())
 
-    if flat_type == QgsWkbTypes.GeometryCollection:
+    if flat_type == QgsWkbTypes.Type.GeometryCollection:
         for sub in geom.asGeometryCollection():
             parts.extend(explode_geometry(sub, target_geom_type))
     elif geom.isMultipart():

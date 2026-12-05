@@ -97,7 +97,7 @@ def resolve_project_layer(layer_name: str) -> Optional[QgsVectorLayer]:
     for lyr in project.mapLayers().values():
         if (
             isinstance(lyr, QgsVectorLayer)
-            and lyr.type() == QgsMapLayer.VectorLayer
+            and lyr.type() == QgsMapLayer.LayerType.VectorLayer
             and lyr.isValid()
             and not lyr.customProperty("topoaudit_error_layer")
             and lyr.name() == layer_name
@@ -115,7 +115,7 @@ def check_layer_editable(layer: Optional[QgsVectorLayer], layer_name: str) -> Tu
             "Load it into QGIS first to apply interactive repairs.",
         )
     caps = layer.dataProvider().capabilities()
-    can_edit = bool(caps & QgsVectorDataProvider.ChangeGeometries)
+    can_edit = bool(caps & QgsVectorDataProvider.Capability.ChangeGeometries)
     if not can_edit:
         return (
             False,
@@ -143,7 +143,7 @@ def _coerce_geom_for_layer(geom: QgsGeometry, layer: QgsVectorLayer) -> QgsGeome
     cur_gtype = QgsWkbTypes.geometryType(out.wkbType())
 
     # Unwrap GeometryCollection or mismatched geometry types (e.g. from makeValid/difference)
-    if cur_flat == QgsWkbTypes.GeometryCollection or cur_gtype != target_gtype:
+    if cur_flat == QgsWkbTypes.Type.GeometryCollection or cur_gtype != target_gtype:
         matching_parts = [drop_zm(p) for p in explode_geometry(out, target_gtype) if not p.isEmpty()]
         if not matching_parts:
             return QgsGeometry()
@@ -151,7 +151,7 @@ def _coerce_geom_for_layer(geom: QgsGeometry, layer: QgsVectorLayer) -> QgsGeome
 
     if QgsWkbTypes.isMultiType(layer.wkbType()) and not out.isMultipart():
         out.convertToMultiType()
-    if QgsWkbTypes.flatType(out.wkbType()) == QgsWkbTypes.GeometryCollection:
+    if QgsWkbTypes.flatType(out.wkbType()) == QgsWkbTypes.Type.GeometryCollection:
         return QgsGeometry()
     return out
 
@@ -341,7 +341,7 @@ def _apply_single_fix_in_edit_buffer(
             inter = geom_2d.intersection(og)
             if not inter or inter.isEmpty():
                 continue
-            for pt_g in explode_geometry(inter, QgsWkbTypes.PointGeometry):
+            for pt_g in explode_geometry(inter, QgsWkbTypes.GeometryType.PointGeometry):
                 d = pt_g.distance(err_pt_geom)
                 # Ignore the dangling endpoint itself (must be a distinct crossing point)
                 if d > 1e-9 and d < best_cut_dist:
@@ -541,7 +541,8 @@ def apply_fixes(
     if not editable:
         return 0, len(errors), [err_msg]
 
-    assert target_layer is not None
+    if target_layer is None:
+        return 0, len(errors), [f"Layer '{layer_name}' is not available."]
     if not target_layer.isEditable():
         if not target_layer.startEditing():
             return 0, len(errors), [f"Could not start edit session on layer '{layer_name}'."]
