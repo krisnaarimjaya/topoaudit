@@ -7,6 +7,7 @@ import math
 from typing import Callable, List, Optional
 
 from qgis.core import (
+    QgsFeatureRequest,
     QgsGeometry,
     QgsPointXY,
     QgsVectorLayer,
@@ -34,7 +35,10 @@ class OgcValidityRule(BaseTopologyRule):
         target_categories=("POLYGON", "LINE", "POINT", "UNKNOWN"),
         default_tolerance=0.0,
         default_severity="CRITICAL",
-        description="Checks for NULL/empty geometries and OGC/GEOS invalidity (self-intersections, bow-ties, invalid rings).",
+        description=(
+            "Checks for NULL/empty geometries and OGC/GEOS structural errors. "
+            "Example: catches bow-tie polygons, unclosed rings, or corrupted coordinates before spatial analysis."
+        ),
         auto_generate=True,
     )
 
@@ -50,10 +54,27 @@ class OgcValidityRule(BaseTopologyRule):
         errors: List[TopologyError] = []
         ctx = build_metric_context(layer_a)
         is_cancelled = cancel_check or (lambda: False)
+        on_status = getattr(rule, "_on_status", None)
+        on_sub = getattr(rule, "_on_subprogress", None)
+        total_feats = max(0, int(layer_a.featureCount()))
+        layer_has_zm = QgsWkbTypes.hasZ(layer_a.wkbType()) or QgsWkbTypes.hasM(layer_a.wkbType())
 
-        for feat in layer_a.getFeatures():
+        req = QgsFeatureRequest().setSubsetOfAttributes([])
+        processed = 0
+        for feat in layer_a.getFeatures(req):
             if is_cancelled():
                 break
+            processed += 1
+            if (processed % 2000 == 0) and (on_sub or on_status):
+                msg = (
+                    f"{rule.target_layer} (OGC_VALIDITY): checked {processed:,}"
+                    + (f" / {total_feats:,}" if total_feats > 0 else "")
+                    + f" features ({len(errors):,} error(s))..."
+                )
+                if on_sub:
+                    on_sub(processed / max(1, total_feats) if total_feats > 0 else 0.5, msg)
+                elif on_status:
+                    on_status(msg)
 
             fid = feat.id()
             geom = feat.geometry()
@@ -72,14 +93,20 @@ class OgcValidityRule(BaseTopologyRule):
                 )
                 continue
 
-            if not geom.isGeosValid():
-                val_errors = geom.validateGeometry(QgsGeometry.ValidatorGeos)
+            # Only strip Z/M into a 2D clone when geometry actually carries Z or M (avoids cloning 2D polygons)
+            wkb = geom.wkbType()
+            geom_2d = drop_zm(geom) if (layer_has_zm or QgsWkbTypes.hasZ(wkb) or QgsWkbTypes.hasM(wkb)) else geom
+            if geom_2d.isEmpty():
+                continue
+
+            if not geom_2d.isGeosValid():
+                val_errors = geom_2d.validateGeometry(QgsGeometry.ValidatorGeos)
                 if val_errors:
                     for verr in val_errors:
                         err_geom = (
                             QgsGeometry.fromPointXY(verr.where())
                             if verr.hasWhere()
-                            else QgsGeometry(geom)
+                            else QgsGeometry(geom_2d)
                         )
                         errors.append(
                             make_error(
@@ -105,7 +132,7 @@ class OgcValidityRule(BaseTopologyRule):
                             feature_id=fid,
                             severity=rule.severity,
                             description="Geometry fails OGC/GEOS validity check.",
-                            orig_geom=geom,
+                            orig_geom=geom_2d,
                         )
                     )
 
@@ -117,11 +144,14 @@ class MustBeSinglePartRule(BaseTopologyRule):
     meta = RuleMetadata(
         code="MUST_BE_SINGLE_PART",
         display_name="[General] Must Be Single Part (No Multipart Features)",
-        category="LINE",
+        category="GENERAL",
         target_categories=("LINE", "POLYGON"),
         default_tolerance=0.0,
         default_severity="WARNING",
-        description="Detects multipart features (>1 part). Touching line parts are merged cleanly to match ArcGIS Pro reporting.",
+        description=(
+            "Detects multipart features containing more than one disconnected part (touching line parts are merged first). "
+            "Example: two separate road or parcel pieces mistakenly stored as a single record."
+        ),
         aliases=("LINE_MUST_BE_SINGLE_PART",),
         auto_generate=True,
     )
@@ -138,13 +168,34 @@ class MustBeSinglePartRule(BaseTopologyRule):
         errors: List[TopologyError] = []
         ctx = build_metric_context(layer_a)
         is_cancelled = cancel_check or (lambda: False)
+        on_status = getattr(rule, "_on_status", None)
+        on_sub = getattr(rule, "_on_subprogress", None)
+        total_feats = max(0, int(layer_a.featureCount()))
 
-        for feat in layer_a.getFeatures():
+        req = QgsFeatureRequest().setSubsetOfAttributes([])
+        processed = 0
+        for feat in layer_a.getFeatures(req):
             if is_cancelled():
                 break
+            processed += 1
+            if (processed % 2000 == 0) and (on_sub or on_status):
+                msg = (
+                    f"{rule.target_layer} (MUST_BE_SINGLE_PART): checked {processed:,}"
+                    + (f" / {total_feats:,}" if total_feats > 0 else "")
+                    + f" features ({len(errors):,} error(s))..."
+                )
+                if on_sub:
+                    on_sub(processed / max(1, total_feats) if total_feats > 0 else 0.5, msg)
+                elif on_status:
+                    on_status(msg)
 
             geom = feat.geometry()
             if not geom or geom.isNull() or geom.isEmpty() or not geom.isMultipart():
+                continue
+
+            # C++ O(1) fast-path: skip MultiPolygon/MultiLineString features that actually contain only 1 part!
+            const_g = geom.constGet()
+            if const_g is not None and hasattr(const_g, "numGeometries") and const_g.numGeometries() <= 1:
                 continue
 
             raw_parts = explode_geometry(geom)
@@ -155,12 +206,12 @@ class MustBeSinglePartRule(BaseTopologyRule):
             gtype = QgsWkbTypes.geometryType(geom.wkbType())
             is_line = gtype == QgsWkbTypes.LineGeometry
 
-            # ArcGIS Pro merges touching line parts before emitting multipart error geometries
+            # Merge touching line parts before emitting multipart error geometries
             if is_line:
-                merged = drop_zm(ctx.forward(geom)).mergeLines()
+                merged = ctx.forward(geom).mergeLines()
                 report_parts = explode_geometry(merged, QgsWkbTypes.LineGeometry)
             else:
-                report_parts = [drop_zm(ctx.forward(p)) for p in raw_parts]
+                report_parts = [ctx.forward(p) for p in raw_parts]
 
             for k, part_metric in enumerate(report_parts):
                 if part_metric.isEmpty():
@@ -192,7 +243,10 @@ class DuplicateVerticesRule(BaseTopologyRule):
         target_categories=("POLYGON", "LINE"),
         default_tolerance=0.001,
         default_severity="WARNING",
-        description="Detects consecutive vertices closer than the spatial tolerance on polygon rings or line segments.",
+        description=(
+            "Detects consecutive vertices closer than the spatial tolerance along lines or polygon rings. "
+            "Example: accidental double-clicked vertices during digitizing that cause micro-segments."
+        ),
         aliases=("POLYGON_DUPLICATE_VERTICES", "LINE_DUPLICATE_VERTICES"),
         auto_generate=True,
     )
@@ -209,20 +263,49 @@ class DuplicateVerticesRule(BaseTopologyRule):
         errors: List[TopologyError] = []
         ctx = build_metric_context(layer_a)
         is_cancelled = cancel_check or (lambda: False)
+        on_status = getattr(rule, "_on_status", None)
+        on_sub = getattr(rule, "_on_subprogress", None)
+        total_feats = max(0, int(layer_a.featureCount()))
         tol = max(1e-6, float(rule.tolerance))
         tol_sq = tol * tol
         max_errors = int(rule.params.get("max_errors", 50000))
+        # Conservative C++ fast-path tolerance (in layer units):
+        # For geographic CRS, tol / 80000.0 deg is strictly >= tol meters everywhere up to ~44 deg latitude
+        cpp_fast_tol = (tol / 80000.0) if ctx.is_transformed else tol
 
-        for feat in layer_a.getFeatures():
+        req = QgsFeatureRequest().setSubsetOfAttributes([])
+        processed = 0
+        for feat in layer_a.getFeatures(req):
             if is_cancelled() or len(errors) >= max_errors:
                 break
+            processed += 1
+            if (processed % 2000 == 0) and (on_sub or on_status):
+                msg = (
+                    f"{rule.target_layer} (DUPLICATE_VERTICES): checked {processed:,}"
+                    + (f" / {total_feats:,}" if total_feats > 0 else "")
+                    + f" features ({len(errors):,} error(s))..."
+                )
+                if on_sub:
+                    on_sub(processed / max(1, total_feats) if total_feats > 0 else 0.5, msg)
+                elif on_status:
+                    on_status(msg)
 
             geom = feat.geometry()
             if not geom or geom.isNull() or geom.isEmpty():
                 continue
 
+            # C++ O(V) fast-path: skip ~99% of clean polygons/lines without PROJ reprojection or Python vertex loops!
+            wkb = geom.wkbType()
+            probe = drop_zm(geom) if (QgsWkbTypes.hasZ(wkb) or QgsWkbTypes.hasM(wkb)) else QgsGeometry(geom)
+            if not probe.isEmpty() and not probe.removeDuplicateNodes(cpp_fast_tol):
+                continue
+
             fid = feat.id()
-            g_metric = drop_zm(ctx.forward(geom))
+            g_metric = ctx.forward(geom)
+            if g_metric.isEmpty():
+                continue
+            if QgsWkbTypes.isCurvedType(g_metric.wkbType()):
+                g_metric = g_metric.convertToStraightSegment()
             gtype = QgsWkbTypes.geometryType(g_metric.wkbType())
 
             coord_sequences = []

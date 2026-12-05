@@ -6,17 +6,21 @@ live Map Canvas error preview, click-to-zoom/flash, error filtering, and Excel/C
 """
 
 import os
+import time
 from datetime import datetime
 from typing import Dict, List, Optional
 
 from qgis.PyQt import QtCore, QtGui, QtWidgets
+from qgis.core import QgsProject
 
 from ..core.audit_engine import audit_sources
 from ..core.data_source import (
     QGIS_PROJECT_SOURCE_ID,
     DataSourceItem,
     discover_sources,
+    open_vector_layer,
 )
+from ..core.logger import get_log_file_path, log_info
 from ..core.models import AuditRecord, TopologyError, TopologyRule
 from ..exporters.report_exporter import (
     HAS_OPENPYXL,
@@ -27,6 +31,7 @@ from ..exporters.report_exporter import (
 )
 from ..exporters.spatial_exporter import export_errors_to_geopackage
 from ..topology import RuleRegistry, load_rules_from_json, save_rules_to_json
+from ..topology.fixer import apply_fixes, get_available_fixes, resolve_project_layer
 from ..topology.runner import run_topology_validation
 from .dialogs import AddRuleDialog, FieldDetailDialog
 from .map_preview import MapPreviewManager
@@ -111,7 +116,10 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.preview_mgr = MapPreviewManager(iface)
 
         self.setAllowedAreas(QtCore.Qt.LeftDockWidgetArea | QtCore.Qt.RightDockWidgetArea | QtCore.Qt.BottomDockWidgetArea)
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(260)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
+        self._updating_window_flags = False
+        self.topLevelChanged.connect(self._on_top_level_changed)
 
         # State
         self.audit_records: List[AuditRecord] = []
@@ -125,9 +133,14 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.audit_worker: Optional[AuditWorker] = None
         self.topo_worker: Optional[TopologyWorker] = None
         self._cancel_sync = False
+        self._last_ui_pump = 0.0
+        self._syncing_err_filters = False
 
         self._init_ui()
         self._apply_styles()
+
+    def sizeHint(self):
+        return QtCore.QSize(320, 620)
 
     def cleanup(self):
         """Stop any running background workers safely before plugin unload."""
@@ -140,6 +153,119 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             self.topo_worker.wait(2000)
 
     # ==========================================================================
+    # Floating / Maximize / Multi-Monitor Window Controls
+    # ==========================================================================
+
+    def _on_top_level_changed(self, floating: bool):
+        """Enable native Minimize/Maximize buttons when undocked (ideal for dual monitors)."""
+        if self._updating_window_flags:
+            return
+        self._updating_window_flags = True
+        try:
+            if floating:
+                pos = self.pos()
+                size = self.size()
+                self.setWindowFlags(
+                    QtCore.Qt.Window
+                    | QtCore.Qt.WindowMinimizeButtonHint
+                    | QtCore.Qt.WindowMaximizeButtonHint
+                    | QtCore.Qt.WindowCloseButtonHint
+                    | QtCore.Qt.WindowSystemMenuHint
+                )
+                self.move(pos)
+                self.resize(max(size.width(), 720), max(size.height(), 560))
+                self.show()
+                self.raise_()
+                self.activateWindow()
+            self._sync_window_buttons()
+        finally:
+            self._updating_window_flags = False
+
+    def _toggle_floating_mode(self):
+        if self.isFloating():
+            if self.isMaximized():
+                self.showNormal()
+            self.setFloating(False)
+        else:
+            self.setFloating(True)
+        self._sync_window_buttons()
+
+    def _toggle_maximize_window(self):
+        if not self.isFloating():
+            self.setFloating(True)
+            self.showMaximized()
+        elif self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+        self._sync_window_buttons()
+
+    def _open_log_file(self):
+        """Open persistent topoaudit.log in the default text editor (Shift+click opens folder)."""
+        log_path = get_log_file_path()
+        if not os.path.exists(log_path):
+            log_info("TopoAudit log initialized.")
+        mods = QtWidgets.QApplication.keyboardModifiers()
+        target = os.path.dirname(log_path) if (mods & QtCore.Qt.ShiftModifier) else log_path
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(target))
+
+    def _sync_window_buttons(self):
+        if not hasattr(self, "btn_toggle_float"):
+            return
+        if self.isFloating():
+            self.btn_toggle_float.setText("Dock")
+            self.btn_toggle_float.setToolTip("Attach panel back into QGIS main window")
+            self.btn_toggle_max.setText("Restore" if self.isMaximized() else "Maximize")
+            self.btn_toggle_max.setToolTip("Toggle full-screen window on current monitor")
+        else:
+            self.btn_toggle_float.setText("Pop Out")
+            self.btn_toggle_float.setToolTip("Undock into a resizable/maximizable window (dual-monitor friendly)")
+            self.btn_toggle_max.setText("Maximize")
+            self.btn_toggle_max.setToolTip("Pop out and maximize window")
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QtCore.QEvent.WindowStateChange:
+            self._sync_window_buttons()
+
+    # ==========================================================================
+    # Table Scrolling & Column Auto-Fit Helpers
+    # ==========================================================================
+
+    @staticmethod
+    def _configure_table_scrolling(table: QtWidgets.QTableWidget):
+        """Ensure smooth pixel-level horizontal & vertical scrolling without squishing columns."""
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+        header.setStretchLastSection(False)
+        header.setMinimumSectionSize(36)
+        table.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        table.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAsNeeded)
+        table.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        table.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
+        table.setWordWrap(False)
+        table.setTextElideMode(QtCore.Qt.ElideNone)
+
+    @staticmethod
+    def _autofit_table_columns(
+        table: QtWidgets.QTableWidget,
+        fixed_widths: Optional[Dict[int, int]] = None,
+        min_widths: Optional[Dict[int, int]] = None,
+        max_width: int = 560,
+    ):
+        """Auto-fit column widths to content so full text is readable via horizontal scroll."""
+        fixed_widths = fixed_widths or {}
+        min_widths = min_widths or {}
+        table.resizeColumnsToContents()
+        for col in range(table.columnCount()):
+            if col in fixed_widths:
+                table.setColumnWidth(col, fixed_widths[col])
+                continue
+            w = table.columnWidth(col) + 14
+            min_w = min_widths.get(col, 48)
+            table.setColumnWidth(col, max(min_w, min(w, max_width)))
+
+    # ==========================================================================
     # UI Setup
     # ==========================================================================
 
@@ -147,28 +273,45 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         root = QtWidgets.QWidget()
         self.setWidget(root)
         main_layout = QtWidgets.QVBoxLayout(root)
-        main_layout.setContentsMargins(8, 8, 8, 8)
-        main_layout.setSpacing(8)
+        main_layout.setContentsMargins(6, 6, 6, 6)
+        main_layout.setSpacing(6)
 
-        # Compact Header
+        # Compact Header with Pop Out / Dock & Maximize buttons
         header = QtWidgets.QFrame()
         header.setObjectName("headerBanner")
         h_lay = QtWidgets.QHBoxLayout(header)
-        h_lay.setContentsMargins(12, 8, 12, 8)
+        h_lay.setContentsMargins(10, 6, 10, 6)
+        h_lay.setSpacing(6)
+
         title_lbl = QtWidgets.QLabel("TopoAudit")
         title_lbl.setObjectName("appTitle")
-        sub_lbl = QtWidgets.QLabel("Multi-Format Spatial Audit & Topology QC")
+        sub_lbl = QtWidgets.QLabel("Spatial Audit & Topology QC")
         sub_lbl.setObjectName("appSubtitle")
         title_col = QtWidgets.QVBoxLayout()
-        title_col.setSpacing(1)
+        title_col.setSpacing(0)
         title_col.addWidget(title_lbl)
         title_col.addWidget(sub_lbl)
         h_lay.addLayout(title_col)
         h_lay.addStretch()
-        badge = QtWidgets.QLabel("PyQGIS Native")
-        badge.setObjectName("engineBadge")
-        h_lay.addWidget(badge)
+
+        self.btn_open_log = QtWidgets.QPushButton("Log")
+        self.btn_open_log.setObjectName("headerBtn")
+        self.btn_open_log.setToolTip("Open topoaudit.log (Shift+Click to open log folder)")
+        self.btn_open_log.clicked.connect(self._open_log_file)
+        h_lay.addWidget(self.btn_open_log)
+
+        self.btn_toggle_float = QtWidgets.QPushButton("Pop Out")
+        self.btn_toggle_float.setObjectName("headerBtn")
+        self.btn_toggle_float.clicked.connect(self._toggle_floating_mode)
+        h_lay.addWidget(self.btn_toggle_float)
+
+        self.btn_toggle_max = QtWidgets.QPushButton("Maximize")
+        self.btn_toggle_max.setObjectName("headerBtn")
+        self.btn_toggle_max.clicked.connect(self._toggle_maximize_window)
+        h_lay.addWidget(self.btn_toggle_max)
+
         main_layout.addWidget(header)
+        self._sync_window_buttons()
 
         # Tabs
         self.tabs = QtWidgets.QTabWidget()
@@ -183,17 +326,19 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
     def _create_stat_card(self, title: str, value: str, color: str) -> QtWidgets.QFrame:
         card = QtWidgets.QFrame()
         card.setObjectName("statCard")
+        card.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+        card.setMinimumWidth(46)
         card.setStyleSheet(
             f"QFrame#statCard {{ background: white; border: 1px solid #CBD5E1; "
-            f"border-left: 4px solid {color}; border-radius: 6px; }}"
+            f"border-left: 3px solid {color}; border-radius: 5px; }}"
         )
         lay = QtWidgets.QVBoxLayout(card)
-        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(1)
         t_lbl = QtWidgets.QLabel(title)
-        t_lbl.setStyleSheet("font-size: 7.5pt; color: #64748B; font-weight: bold;")
+        t_lbl.setStyleSheet("font-size: 7pt; color: #64748B; font-weight: bold;")
         v_lbl = QtWidgets.QLabel(value)
-        v_lbl.setStyleSheet(f"font-size: 13pt; color: {color}; font-weight: bold;")
+        v_lbl.setStyleSheet(f"font-size: 11.5pt; color: {color}; font-weight: bold;")
         lay.addWidget(t_lbl)
         lay.addWidget(v_lbl)
         card.value_label = v_lbl
@@ -205,12 +350,15 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
 
     def _setup_tab_audit(self):
         lay = QtWidgets.QVBoxLayout(self.tab_audit)
-        lay.setContentsMargins(6, 8, 6, 6)
-        lay.setSpacing(8)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(6)
 
         # Input row
         mode_row = QtWidgets.QHBoxLayout()
+        mode_row.setSpacing(4)
         self.audit_mode_combo = QtWidgets.QComboBox()
+        self.audit_mode_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.audit_mode_combo.setMinimumContentsLength(10)
         self.audit_mode_combo.addItems([
             "Active QGIS Project Layers",
             "Single File / GDB (.gdb, .gpkg, .shp, .geojson)",
@@ -234,8 +382,9 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.path_row_widget = QtWidgets.QWidget()
         path_row = QtWidgets.QHBoxLayout(self.path_row_widget)
         path_row.setContentsMargins(0, 0, 0, 0)
+        path_row.setSpacing(4)
         self.path_input = QtWidgets.QLineEdit()
-        self.path_input.setPlaceholderText("Select spatial file, .gdb directory, or folder...")
+        self.path_input.setPlaceholderText("Select spatial file, .gdb, or folder...")
         path_row.addWidget(self.path_input, 1)
         self.btn_browse_file = QtWidgets.QPushButton("File...")
         self.btn_browse_file.clicked.connect(self._browse_file)
@@ -248,18 +397,21 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
 
         # Stat cards
         cards = QtWidgets.QHBoxLayout()
+        cards.setSpacing(4)
         self.card_sources = self._create_stat_card("SOURCES", "0", "#0284C7")
         self.card_layers = self._create_stat_card("LAYERS", "0", "#2563EB")
         self.card_features = self._create_stat_card("FEATURES", "0", "#10B981")
         self.card_empty = self._create_stat_card("EMPTY", "0", "#F59E0B")
         self.card_nosrid = self._create_stat_card("NO SRID", "0", "#EF4444")
         for c in (self.card_sources, self.card_layers, self.card_features, self.card_empty, self.card_nosrid):
-            cards.addWidget(c)
+            cards.addWidget(c, 1)
         lay.addLayout(cards)
 
-        # Search & Export bar
+        # Search & Filter row
         f_row = QtWidgets.QHBoxLayout()
+        f_row.setSpacing(4)
         self.audit_search = QtWidgets.QLineEdit()
+        self.audit_search.setMinimumWidth(60)
         self.audit_search.setPlaceholderText("Filter layer, source, dataset, CRS...")
         self.audit_search.textChanged.connect(self._filter_audit_table)
         f_row.addWidget(self.audit_search, 1)
@@ -268,20 +420,32 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.audit_status_filter.addItems(["All", "OK", "EMPTY (0)", "NO SRID"])
         self.audit_status_filter.currentIndexChanged.connect(self._filter_audit_table)
         f_row.addWidget(self.audit_status_filter)
+        lay.addLayout(f_row)
 
+        # Action & Export row
+        ax_row = QtWidgets.QHBoxLayout()
+        ax_row.setSpacing(4)
+        self.btn_load_to_map = QtWidgets.QPushButton("Load to Map")
+        self.btn_load_to_map.setToolTip("Load selected audited layer(s) into the active QGIS Map Canvas")
+        self.btn_load_to_map.setEnabled(False)
+        self.btn_load_to_map.clicked.connect(self._load_selected_audit_layers_to_map)
+        ax_row.addWidget(self.btn_load_to_map)
+        ax_row.addStretch()
         self.btn_audit_xlsx = QtWidgets.QPushButton("Excel")
+        self.btn_audit_xlsx.setToolTip("Export Audit Report to Excel (.xlsx)")
         self.btn_audit_xlsx.setObjectName("successBtn")
         self.btn_audit_xlsx.setEnabled(False)
         self.btn_audit_xlsx.clicked.connect(self._export_audit_excel)
-        f_row.addWidget(self.btn_audit_xlsx)
+        ax_row.addWidget(self.btn_audit_xlsx)
 
         self.btn_audit_csv = QtWidgets.QPushButton("CSV")
+        self.btn_audit_csv.setToolTip("Export Audit Report to CSV (.csv)")
         self.btn_audit_csv.setEnabled(False)
         self.btn_audit_csv.clicked.connect(self._export_audit_csv)
-        f_row.addWidget(self.btn_audit_csv)
-        lay.addLayout(f_row)
+        ax_row.addWidget(self.btn_audit_csv)
+        lay.addLayout(ax_row)
 
-        # Audit Table
+        # Audit Table (horizontal scroll enabled, smooth pixel scrolling, multi-select + right-click Load to Map)
         self.audit_table = QtWidgets.QTableWidget()
         headers = [
             "No", "Source", "Format", "Dataset", "Layer",
@@ -293,18 +457,23 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.audit_table.setAlternatingRowColors(True)
         self.audit_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.audit_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.audit_table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.audit_table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.audit_table.customContextMenuRequested.connect(self._on_audit_context_menu)
         self.audit_table.setSortingEnabled(True)
+        self._configure_table_scrolling(self.audit_table)
         self.audit_table.cellDoubleClicked.connect(self._on_audit_row_double_clicked)
         lay.addWidget(self.audit_table, 1)
 
         # Status & progress
         s_row = QtWidgets.QHBoxLayout()
         self.audit_status_lbl = QtWidgets.QLabel("Ready. Double-click a row to inspect attribute fields.")
+        self.audit_status_lbl.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         self.audit_status_lbl.setStyleSheet("color: #475569; font-size: 8.5pt;")
         s_row.addWidget(self.audit_status_lbl, 1)
         self.audit_progress = QtWidgets.QProgressBar()
         self.audit_progress.setVisible(False)
-        self.audit_progress.setFixedWidth(160)
+        self.audit_progress.setFixedWidth(120)
         s_row.addWidget(self.audit_progress)
         lay.addLayout(s_row)
 
@@ -314,78 +483,105 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
 
     def _setup_tab_topology(self):
         lay = QtWidgets.QVBoxLayout(self.tab_topo)
-        lay.setContentsMargins(6, 8, 6, 6)
-        lay.setSpacing(8)
+        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setSpacing(6)
 
         # Target & Tolerance row
         t_row = QtWidgets.QHBoxLayout()
+        t_row.setSpacing(4)
         t_row.addWidget(QtWidgets.QLabel("Target:"))
         self.topo_source_combo = QtWidgets.QComboBox()
+        self.topo_source_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.topo_source_combo.setMinimumContentsLength(8)
         self.topo_source_combo.addItem("(Run Tab 1 Audit first)")
         t_row.addWidget(self.topo_source_combo, 1)
 
-        self.topo_batch_cb = QtWidgets.QCheckBox("All Sources")
+        self.topo_batch_cb = QtWidgets.QCheckBox("All")
+        self.topo_batch_cb.setToolTip("Validate across all audited data sources")
         t_row.addWidget(self.topo_batch_cb)
-
-        t_row.addWidget(QtWidgets.QLabel("Tol:"))
-        self.topo_tol_spin = QtWidgets.QDoubleSpinBox()
-        self.topo_tol_spin.setRange(0.0001, 100.0)
-        self.topo_tol_spin.setDecimals(4)
-        self.topo_tol_spin.setValue(0.0010)
-        self.topo_tol_spin.setSuffix(" m")
-        self.topo_tol_spin.setFixedWidth(92)
-        t_row.addWidget(self.topo_tol_spin)
         lay.addLayout(t_row)
 
-        # Rule toolbar
-        r_bar = QtWidgets.QHBoxLayout()
-        self.btn_gen_rules = QtWidgets.QPushButton("Auto-Generate Rules")
+        # Vertical splitter: Top = Rule Matrix, Bottom = Error Results (freely resizable!)
+        self.topo_splitter = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.topo_splitter.setChildrenCollapsible(False)
+
+        # --- Top pane: Rule Matrix ---
+        rules_pane = QtWidgets.QWidget()
+        rules_lay = QtWidgets.QVBoxLayout(rules_pane)
+        rules_lay.setContentsMargins(0, 0, 0, 2)
+        rules_lay.setSpacing(4)
+
+        r_bar1 = QtWidgets.QHBoxLayout()
+        r_bar1.setSpacing(3)
+        self.btn_gen_rules = QtWidgets.QPushButton("Auto Rules")
+        self.btn_gen_rules.setToolTip("Auto-Generate Default Topology Rules from Tab 1 Audit")
         self.btn_gen_rules.setObjectName("tealBtn")
         self.btn_gen_rules.setEnabled(False)
         self.btn_gen_rules.clicked.connect(self._generate_rules_from_audit)
-        r_bar.addWidget(self.btn_gen_rules)
+        r_bar1.addWidget(self.btn_gen_rules)
 
-        self.btn_add_rule = QtWidgets.QPushButton("+ Add Rule")
+        self.btn_add_rule = QtWidgets.QPushButton("+ Add")
+        self.btn_add_rule.setToolTip("Add a custom topology rule")
         self.btn_add_rule.clicked.connect(self._open_add_rule_dialog)
-        r_bar.addWidget(self.btn_add_rule)
+        r_bar1.addWidget(self.btn_add_rule)
 
-        self.btn_del_rule = QtWidgets.QPushButton("- Remove")
+        self.btn_del_rule = QtWidgets.QPushButton("- Del")
+        self.btn_del_rule.setToolTip("Remove selected rule(s)")
         self.btn_del_rule.clicked.connect(self._delete_selected_rule)
-        r_bar.addWidget(self.btn_del_rule)
+        r_bar1.addWidget(self.btn_del_rule)
 
         self.btn_clear_rules = QtWidgets.QPushButton("Clear")
+        self.btn_clear_rules.setToolTip("Clear all topology rules")
         self.btn_clear_rules.clicked.connect(self._clear_all_rules)
-        r_bar.addWidget(self.btn_clear_rules)
+        r_bar1.addWidget(self.btn_clear_rules)
+        r_bar1.addStretch()
+        rules_lay.addLayout(r_bar1)
 
-        r_bar.addStretch()
-
-        self.btn_load_json = QtWidgets.QPushButton("Load JSON")
+        r_bar2 = QtWidgets.QHBoxLayout()
+        r_bar2.setSpacing(3)
+        self.btn_load_json = QtWidgets.QPushButton("Load Rules")
+        self.btn_load_json.setToolTip("Load topology rules from JSON file")
         self.btn_load_json.clicked.connect(self._load_rules_json)
-        r_bar.addWidget(self.btn_load_json)
+        r_bar2.addWidget(self.btn_load_json)
 
-        self.btn_save_json = QtWidgets.QPushButton("Save JSON")
+        self.btn_save_json = QtWidgets.QPushButton("Save Rules")
+        self.btn_save_json.setToolTip("Save topology rules to JSON file")
         self.btn_save_json.clicked.connect(self._save_rules_json)
-        r_bar.addWidget(self.btn_save_json)
-        lay.addLayout(r_bar)
+        r_bar2.addWidget(self.btn_save_json)
+        r_bar2.addStretch()
+        rules_lay.addLayout(r_bar2)
 
-        # Rule Matrix Table
         self.rule_table = QtWidgets.QTableWidget()
-        self.rule_table.setColumnCount(7)
-        self.rule_table.setHorizontalHeaderLabels(["On", "ID", "Layer (A)", "Rule", "Ref (B)", "Tol (m)", "Severity"])
+        self.rule_table.setColumnCount(8)
+        self.rule_table.setHorizontalHeaderLabels(["On", "ID", "Layer (A)", "Rule", "Ref (B)", "Tol (m)", "Severity", "Params"])
         self.rule_table.verticalHeader().setVisible(False)
         self.rule_table.setAlternatingRowColors(True)
         self.rule_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
-        self.rule_table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+        self._configure_table_scrolling(self.rule_table)
         self.rule_table.setColumnWidth(0, 36)
         self.rule_table.setColumnWidth(1, 56)
+        self.rule_table.setColumnWidth(2, 140)
+        self.rule_table.setColumnWidth(3, 180)
+        self.rule_table.setColumnWidth(4, 110)
         self.rule_table.setColumnWidth(5, 68)
-        self.rule_table.setColumnWidth(6, 74)
-        self.rule_table.setMaximumHeight(165)
-        lay.addWidget(self.rule_table)
+        self.rule_table.setColumnWidth(6, 76)
+        self.rule_table.setColumnWidth(7, 140)
+        self.rule_table.setMinimumHeight(90)
+        rules_lay.addWidget(self.rule_table, 1)
+
+        self.topo_splitter.addWidget(rules_pane)
+
+        # --- Bottom pane: Execution, Error Stats, Filters & Error Table ---
+        errors_pane = QtWidgets.QWidget()
+        errors_lay = QtWidgets.QVBoxLayout(errors_pane)
+        errors_lay.setContentsMargins(0, 4, 0, 0)
+        errors_lay.setSpacing(6)
 
         # Execution & Map Preview bar
         e_bar = QtWidgets.QHBoxLayout()
-        self.btn_run_topo = QtWidgets.QPushButton("Run Topology QC")
+        e_bar.setSpacing(4)
+        self.btn_run_topo = QtWidgets.QPushButton("Run QC")
+        self.btn_run_topo.setToolTip("Run Topology Validation")
         self.btn_run_topo.setObjectName("primaryBtn")
         self.btn_run_topo.clicked.connect(self.start_topology_validation)
         e_bar.addWidget(self.btn_run_topo)
@@ -395,83 +591,139 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.btn_cancel_topo.clicked.connect(self.cancel_topology_validation)
         e_bar.addWidget(self.btn_cancel_topo)
 
-        self.btn_preview_map = QtWidgets.QPushButton("Preview on Map")
+        self.btn_preview_map = QtWidgets.QPushButton("Preview")
+        self.btn_preview_map.setToolTip("Render error layers on QGIS Map Canvas")
         self.btn_preview_map.setEnabled(False)
         self.btn_preview_map.clicked.connect(self._render_preview_on_map)
         e_bar.addWidget(self.btn_preview_map)
 
         self.btn_clear_map = QtWidgets.QPushButton("Clear Map")
+        self.btn_clear_map.setToolTip("Remove TopoAudit preview layers from Map Canvas")
         self.btn_clear_map.clicked.connect(self.preview_mgr.clear_preview_layers)
         e_bar.addWidget(self.btn_clear_map)
 
         e_bar.addStretch()
-
-        self.topo_progress = QtWidgets.QProgressBar()
-        self.topo_progress.setVisible(False)
-        self.topo_progress.setFixedWidth(140)
-        e_bar.addWidget(self.topo_progress)
-        lay.addLayout(e_bar)
+        errors_lay.addLayout(e_bar)
 
         # Error Stat cards
         ecards = QtWidgets.QHBoxLayout()
+        ecards.setSpacing(4)
         self.card_err_total = self._create_stat_card("TOTAL ERRORS", "0", "#DC2626")
         self.card_err_crit = self._create_stat_card("CRITICAL", "0", "#EF4444")
         self.card_err_warn = self._create_stat_card("WARNING", "0", "#F59E0B")
         for c in (self.card_err_total, self.card_err_crit, self.card_err_warn):
-            ecards.addWidget(c)
-        lay.addLayout(ecards)
+            ecards.addWidget(c, 1)
+        errors_lay.addLayout(ecards)
 
-        # Error Filter & Export bar
-        ef_bar = QtWidgets.QHBoxLayout()
-        self.err_search = QtWidgets.QLineEdit()
-        self.err_search.setPlaceholderText("Filter layer, rule, FID, description...")
-        self.err_search.textChanged.connect(self._filter_error_table)
-        ef_bar.addWidget(self.err_search, 1)
+        # Error Cascading Filter grid (2 compact rows x 3 columns so docked panel can shrink very narrow!)
+        ef_grid = QtWidgets.QGridLayout()
+        ef_grid.setContentsMargins(0, 0, 0, 0)
+        ef_grid.setHorizontalSpacing(4)
+        ef_grid.setVerticalSpacing(4)
 
-        self.err_sev_filter = QtWidgets.QComboBox()
-        self.err_sev_filter.addItems(["All Severity", "CRITICAL", "WARNING", "INFO"])
-        self.err_sev_filter.currentIndexChanged.connect(self._filter_error_table)
-        ef_bar.addWidget(self.err_sev_filter)
+        def _make_filter_combo(default_label: str, tooltip: str) -> QtWidgets.QComboBox:
+            cb = QtWidgets.QComboBox()
+            cb.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(4)
+            cb.setMinimumWidth(64)
+            cb.setToolTip(tooltip)
+            cb.addItem(default_label, None)
+            cb.currentIndexChanged.connect(self._on_error_filter_changed)
+            return cb
 
-        self.btn_topo_gpkg = QtWidgets.QPushButton("Export GPKG")
+        self.err_layer_filter = _make_filter_combo("All Layers", "Filter errors by Layer (cascading)")
+        self.err_rule_filter = _make_filter_combo("All Rules", "Filter errors by Rule (cascading)")
+        self.err_sev_filter = _make_filter_combo("All Severity", "Filter errors by Severity (cascading)")
+        self.err_geom_filter = _make_filter_combo("All Geom", "Filter errors by Geometry Type (cascading)")
+        self.err_status_filter = _make_filter_combo("All Status", "Filter errors by Repair Status (cascading)")
+
+        self.btn_reset_err_filter = QtWidgets.QPushButton("Reset")
+        self.btn_reset_err_filter.setToolTip("Reset all error filters")
+        self.btn_reset_err_filter.clicked.connect(self._reset_error_filters)
+
+        ef_grid.addWidget(self.err_layer_filter, 0, 0)
+        ef_grid.addWidget(self.err_rule_filter, 0, 1)
+        ef_grid.addWidget(self.err_sev_filter, 0, 2)
+        ef_grid.addWidget(self.err_geom_filter, 1, 0)
+        ef_grid.addWidget(self.err_status_filter, 1, 1)
+        ef_grid.addWidget(self.btn_reset_err_filter, 1, 2)
+        ef_grid.setColumnStretch(0, 1)
+        ef_grid.setColumnStretch(1, 1)
+        ef_grid.setColumnStretch(2, 1)
+        errors_lay.addLayout(ef_grid)
+
+        # Error Export & Filter Count row
+        ex_bar = QtWidgets.QHBoxLayout()
+        ex_bar.setSpacing(4)
+        self.err_count_lbl = QtWidgets.QLabel("Showing 0 / 0")
+        self.err_count_lbl.setStyleSheet("color: #64748B; font-size: 8pt;")
+        ex_bar.addWidget(self.err_count_lbl)
+        ex_bar.addStretch()
+
+        self.err_export_filtered_cb = QtWidgets.QCheckBox("Filtered")
+        self.err_export_filtered_cb.setToolTip("When checked, export only the currently filtered/visible errors in the table")
+        ex_bar.addWidget(self.err_export_filtered_cb)
+
+        self.btn_topo_gpkg = QtWidgets.QPushButton("GPKG")
+        self.btn_topo_gpkg.setToolTip("Export topology errors to GeoPackage (.gpkg)")
         self.btn_topo_gpkg.setEnabled(False)
         self.btn_topo_gpkg.clicked.connect(self._export_topology_gpkg)
-        ef_bar.addWidget(self.btn_topo_gpkg)
+        ex_bar.addWidget(self.btn_topo_gpkg)
 
         self.btn_topo_xlsx = QtWidgets.QPushButton("Excel")
         self.btn_topo_xlsx.setObjectName("successBtn")
         self.btn_topo_xlsx.setEnabled(False)
         self.btn_topo_xlsx.clicked.connect(self._export_topology_excel)
-        ef_bar.addWidget(self.btn_topo_xlsx)
+        ex_bar.addWidget(self.btn_topo_xlsx)
 
         self.btn_topo_csv = QtWidgets.QPushButton("CSV")
         self.btn_topo_csv.setEnabled(False)
         self.btn_topo_csv.clicked.connect(self._export_topology_csv)
-        ef_bar.addWidget(self.btn_topo_csv)
-        lay.addLayout(ef_bar)
+        ex_bar.addWidget(self.btn_topo_csv)
+        errors_lay.addLayout(ex_bar)
 
-        # Error Table (click row -> Zoom & Flash on QGIS Map Canvas!)
+        # Error Table (click row -> Zoom & Flash; right-click -> Interactive Repair Menu)
         self.error_table = QtWidgets.QTableWidget()
-        self.error_table.setColumnCount(7)
+        self.error_table.setColumnCount(8)
         self.error_table.setHorizontalHeaderLabels([
-            "No", "Layer", "FID", "Rule", "Severity", "Geom", "Description"
+            "No", "Layer", "FID", "Rule", "Severity", "Geom", "Description", "Status"
         ])
         self.error_table.verticalHeader().setVisible(False)
         self.error_table.setAlternatingRowColors(True)
         self.error_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.error_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+        self.error_table.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
+        self.error_table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.error_table.customContextMenuRequested.connect(self._on_error_context_menu)
         self.error_table.setSortingEnabled(True)
-        self.error_table.horizontalHeader().setSectionResizeMode(6, QtWidgets.QHeaderView.Stretch)
+        self._configure_table_scrolling(self.error_table)
         self.error_table.setColumnWidth(0, 44)
-        self.error_table.setColumnWidth(2, 72)
-        self.error_table.setColumnWidth(4, 70)
-        self.error_table.setColumnWidth(5, 68)
+        self.error_table.setColumnWidth(1, 130)
+        self.error_table.setColumnWidth(2, 76)
+        self.error_table.setColumnWidth(3, 180)
+        self.error_table.setColumnWidth(4, 76)
+        self.error_table.setColumnWidth(5, 76)
+        self.error_table.setColumnWidth(6, 260)
+        self.error_table.setColumnWidth(7, 78)
         self.error_table.cellClicked.connect(self._on_error_row_clicked)
-        lay.addWidget(self.error_table, 1)
+        errors_lay.addWidget(self.error_table, 1)
 
-        self.topo_status_lbl = QtWidgets.QLabel("Click any error row to zoom & flash on the QGIS Map Canvas.")
+        self.topo_splitter.addWidget(errors_pane)
+        self.topo_splitter.setSizes([155, 345])
+        lay.addWidget(self.topo_splitter, 1)
+
+        ts_row = QtWidgets.QHBoxLayout()
+        self.topo_status_lbl = QtWidgets.QLabel(
+            "Click a row to zoom & flash; right-click for interactive repair (Ctrl+Z Undo supported)."
+        )
+        self.topo_status_lbl.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         self.topo_status_lbl.setStyleSheet("color: #475569; font-size: 8.5pt;")
-        lay.addWidget(self.topo_status_lbl)
+        ts_row.addWidget(self.topo_status_lbl, 1)
+        self.topo_progress = QtWidgets.QProgressBar()
+        self.topo_progress.setVisible(False)
+        self.topo_progress.setFixedWidth(110)
+        ts_row.addWidget(self.topo_progress)
+        lay.addLayout(ts_row)
 
     # ==========================================================================
     # Tab 1 Logic
@@ -601,13 +853,15 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
     def _on_audit_finished(self, records: List[AuditRecord], stats: Dict[str, int]):
         self.audit_stats = stats
         self.audit_table.setSortingEnabled(True)
-        self.audit_table.resizeColumnsToContents()
+        self._autofit_table_columns(self.audit_table, fixed_widths={0: 44}, max_width=420)
+        self._filter_audit_table()
 
         self.btn_run_audit.setEnabled(True)
         self.btn_cancel_audit.setEnabled(False)
         self.audit_progress.setVisible(False)
         self.btn_audit_xlsx.setEnabled(len(records) > 0 and HAS_OPENPYXL)
         self.btn_audit_csv.setEnabled(len(records) > 0)
+        self.btn_load_to_map.setEnabled(len(records) > 0)
 
         self.card_sources.value_label.setText(f"{stats.get('total_sources', 0):,}")
         self.card_layers.value_label.setText(f"{stats.get('total_layers', 0):,}")
@@ -653,6 +907,56 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         rec: Optional[AuditRecord] = item.data(QtCore.Qt.UserRole)
         if rec:
             FieldDetailDialog(rec.layer_name, rec.fields_info, self).exec_()
+
+    def _on_audit_context_menu(self, pos: QtCore.QPoint):
+        idx = self.audit_table.indexAt(pos)
+        if not idx.isValid():
+            return
+        if not self.audit_table.selectionModel().isRowSelected(idx.row(), QtCore.QModelIndex()):
+            self.audit_table.selectRow(idx.row())
+
+        menu = QtWidgets.QMenu(self)
+        act_load = menu.addAction("Load Selected Layer(s) to Map")
+        act_load.triggered.connect(self._load_selected_audit_layers_to_map)
+        act_fields = menu.addAction("Inspect Attribute Schema...")
+        act_fields.triggered.connect(lambda: self._on_audit_row_double_clicked(idx.row(), 0))
+        menu.exec_(self.audit_table.viewport().mapToGlobal(pos))
+
+    def _load_selected_audit_layers_to_map(self):
+        rows = sorted({idx.row() for idx in self.audit_table.selectedIndexes()})
+        if not rows:
+            QtWidgets.QMessageBox.information(self, "Load to Map", "Select one or more rows in the Audit table first.")
+            return
+        project = QgsProject.instance()
+        if not project:
+            return
+        loaded = 0
+        skipped_active = 0
+        failed = 0
+        for r in rows:
+            if self.audit_table.isRowHidden(r):
+                continue
+            item = self.audit_table.item(r, 0)
+            rec: Optional[AuditRecord] = item.data(QtCore.Qt.UserRole) if item else None
+            if rec is None:
+                continue
+            if rec.source_path == QGIS_PROJECT_SOURCE_ID:
+                skipped_active += 1
+                continue
+            lyr = open_vector_layer(rec.source_path, rec.layer_name, rec.source_format)
+            if lyr is not None and lyr.isValid():
+                project.addMapLayer(lyr)
+                loaded += 1
+            else:
+                failed += 1
+        if loaded > 0 and self.iface and self.iface.mapCanvas():
+            self.iface.mapCanvas().refresh()
+        parts = [f"Loaded {loaded} layer(s) to QGIS Map."]
+        if skipped_active:
+            parts.append(f"{skipped_active} already in active project.")
+        if failed:
+            parts.append(f"{failed} failed to open.")
+        self.audit_status_lbl.setText(" ".join(parts))
 
     def _export_audit_excel(self):
         fp, _ = QtWidgets.QFileDialog.getSaveFileName(
@@ -713,7 +1017,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             {"layer_name": r.layer_name, "geom_category": r.geom_category, "geom_type": r.geom_type}
             for r in rows
         ]
-        new_rules = RuleRegistry.generate_default_rules(layers_info, default_tolerance=self.topo_tol_spin.value())
+        new_rules = RuleRegistry.generate_default_rules(layers_info)
         existing = {(r.rule_type, r.target_layer, r.reference_layer) for r in self.topology_rules}
         added = 0
         for rule in new_rules:
@@ -731,14 +1035,33 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             QtWidgets.QMessageBox.warning(self, "Warning", "Run Tab 1 Audit first to populate available layers.")
             return
         meta = {
-            r.layer_name: {"geom_type": r.geom_type, "category": r.geom_category}
+            r.layer_name: {
+                "geom_type": r.geom_type,
+                "category": r.geom_category,
+                "fields": [f.get("name", "") for f in (r.fields_info or []) if f.get("name")],
+            }
             for r in rows
         }
         dlg = AddRuleDialog(meta, self)
         if dlg.exec_() == QtWidgets.QDialog.Accepted:
-            rule = dlg.get_rule(f"R_{len(self.topology_rules) + 1:03d}")
-            self.topology_rules.append(rule)
+            new_rules = dlg.get_rules(start_index=len(self.topology_rules) + 1)
+            existing = {(r.rule_type, r.target_layer, r.reference_layer) for r in self.topology_rules}
+            added = 0
+            skipped = 0
+            for rule in new_rules:
+                key = (rule.rule_type, rule.target_layer, rule.reference_layer)
+                if key not in existing:
+                    rule.rule_id = f"R_{len(self.topology_rules) + 1:03d}"
+                    self.topology_rules.append(rule)
+                    existing.add(key)
+                    added += 1
+                else:
+                    skipped += 1
             self._refresh_rule_table()
+            if skipped:
+                self.topo_status_lbl.setText(f"Added {added} rule(s) ({skipped} duplicate skipped).")
+            else:
+                self.topo_status_lbl.setText(f"Added {added} topology rule(s).")
 
     def _delete_selected_rule(self):
         rows = sorted({idx.row() for idx in self.rule_table.selectedIndexes()}, reverse=True)
@@ -778,6 +1101,18 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
                 sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#D97706")))
             self.rule_table.setItem(idx, 6, sev_item)
 
+            params_txt = ", ".join(f"{k}={v}" for k, v in (rule.params or {}).items()) or "-"
+            p_item = QtWidgets.QTableWidgetItem(params_txt)
+            p_item.setToolTip(params_txt)
+            self.rule_table.setItem(idx, 7, p_item)
+
+        self._autofit_table_columns(
+            self.rule_table,
+            fixed_widths={0: 36},
+            min_widths={1: 54, 2: 110, 3: 150, 4: 80, 5: 68, 6: 76, 7: 110},
+            max_width=420,
+        )
+
     def _save_rules_json(self):
         if not self.topology_rules:
             return
@@ -810,6 +1145,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.topology_errors.clear()
         self.error_table.setSortingEnabled(False)
         self.error_table.setRowCount(0)
+        self._sync_error_filters(reset=True)
         self.card_err_total.value_label.setText("0")
         self.card_err_crit.value_label.setText("0")
         self.card_err_warn.value_label.setText("0")
@@ -826,12 +1162,13 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
 
         has_qgis_project = any(t.source_format == "QGIS_PROJECT" for t in targets)
         if has_qgis_project:
+            self._last_ui_pump = time.monotonic()
             errors, stats = run_topology_validation(
                 targets,
                 enabled,
                 on_progress=self._on_topo_progress_sync,
                 on_log=lambda m: self.topo_status_lbl.setText(m),
-                cancel_check=lambda: self._cancel_sync,
+                cancel_check=self._check_cancel_sync,
             )
             self._on_topo_finished(errors, stats)
         else:
@@ -849,8 +1186,17 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.btn_cancel_topo.setEnabled(False)
         self.topo_status_lbl.setText("Cancelling validation...")
 
+    def _check_cancel_sync(self) -> bool:
+        """Throttled UI event pump (~6 Hz) so main-thread validation stays responsive and Stop works immediately."""
+        now = time.monotonic()
+        if now - self._last_ui_pump >= 0.15:
+            self._last_ui_pump = now
+            QtWidgets.QApplication.processEvents()
+        return self._cancel_sync
+
     def _on_topo_progress_sync(self, current: int, total: int, msg: str):
         self._on_topo_progress(current, total, msg)
+        self._last_ui_pump = time.monotonic()
         QtWidgets.QApplication.processEvents()
 
     def _on_topo_progress(self, current: int, total: int, msg: str):
@@ -861,34 +1207,51 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.topology_errors = errors
         self.topology_stats = stats
 
-        # Batch-populate error table cleanly with sorting disabled for fast rendering
+        # Batch-populate error table cleanly with sorting & repaints disabled for fast rendering
+        self.error_table.setUpdatesEnabled(False)
         self.error_table.setSortingEnabled(False)
-        self.error_table.setRowCount(len(errors))
-        for idx, err in enumerate(errors):
-            no_item = NumericItem(idx + 1)
-            no_item.setTextAlignment(QtCore.Qt.AlignCenter)
-            no_item.setData(QtCore.Qt.UserRole, err)
-            self.error_table.setItem(idx, 0, no_item)
-            self.error_table.setItem(idx, 1, QtWidgets.QTableWidgetItem(err.layer_name))
+        try:
+            self.error_table.setRowCount(len(errors))
+            for idx, err in enumerate(errors):
+                no_item = NumericItem(idx + 1)
+                no_item.setTextAlignment(QtCore.Qt.AlignCenter)
+                no_item.setData(QtCore.Qt.UserRole, err)
+                self.error_table.setItem(idx, 0, no_item)
+                self.error_table.setItem(idx, 1, QtWidgets.QTableWidgetItem(err.layer_name))
 
-            fid_txt = str(err.feature_id)
-            if err.ref_feature_id is not None:
-                fid_txt += f" & {err.ref_feature_id}"
-            self.error_table.setItem(idx, 2, QtWidgets.QTableWidgetItem(fid_txt))
-            self.error_table.setItem(idx, 3, QtWidgets.QTableWidgetItem(err.rule_type))
+                fid_txt = str(err.feature_id)
+                if err.ref_feature_id is not None:
+                    fid_txt += f" & {err.ref_feature_id}"
+                self.error_table.setItem(idx, 2, QtWidgets.QTableWidgetItem(fid_txt))
+                self.error_table.setItem(idx, 3, QtWidgets.QTableWidgetItem(err.rule_type))
 
-            sev_item = QtWidgets.QTableWidgetItem(err.severity)
-            sev_item.setTextAlignment(QtCore.Qt.AlignCenter)
-            if err.severity == "CRITICAL":
-                sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#DC2626")))
-            elif err.severity == "WARNING":
-                sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#D97706")))
-            self.error_table.setItem(idx, 4, sev_item)
+                sev_item = QtWidgets.QTableWidgetItem(err.severity)
+                sev_item.setTextAlignment(QtCore.Qt.AlignCenter)
+                if err.severity == "CRITICAL":
+                    sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#DC2626")))
+                elif err.severity == "WARNING":
+                    sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#D97706")))
+                self.error_table.setItem(idx, 4, sev_item)
 
-            self.error_table.setItem(idx, 5, QtWidgets.QTableWidgetItem(err.geom_type))
-            self.error_table.setItem(idx, 6, QtWidgets.QTableWidgetItem(err.description))
+                self.error_table.setItem(idx, 5, QtWidgets.QTableWidgetItem(err.geom_type))
+                desc_item = QtWidgets.QTableWidgetItem(err.description)
+                desc_item.setToolTip(err.description)
+                self.error_table.setItem(idx, 6, desc_item)
 
-        self.error_table.setSortingEnabled(True)
+                st_item = QtWidgets.QTableWidgetItem(err.status)
+                st_item.setTextAlignment(QtCore.Qt.AlignCenter)
+                self._style_status_item(st_item, err.status)
+                self.error_table.setItem(idx, 7, st_item)
+        finally:
+            self.error_table.setSortingEnabled(True)
+            self.error_table.setUpdatesEnabled(True)
+        self._autofit_table_columns(
+            self.error_table,
+            fixed_widths={0: 44},
+            min_widths={1: 100, 2: 68, 3: 150, 4: 74, 5: 72, 6: 220, 7: 78},
+            max_width=640,
+        )
+        self._sync_error_filters(reset=False)
 
         self.card_err_total.value_label.setText(f"{stats.get('total_errors', 0):,}")
         self.card_err_crit.value_label.setText(f"{stats.get('critical_errors', 0):,}")
@@ -919,10 +1282,20 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.topo_status_lbl.setText(f"Validation failed: {err_msg}")
         QtWidgets.QMessageBox.critical(self, "Topology Error", err_msg)
 
+    def _refresh_open_preview_on_map(self) -> int:
+        """Render only OPEN errors on Map Canvas (hides FIXED & EXCEPTION markers automatically)."""
+        if self.iface is None:
+            return 0
+        open_errors = [e for e in self.topology_errors if e.status == "OPEN"]
+        return self.preview_mgr.render_errors(open_errors)
+
     def _render_preview_on_map(self):
         if self.topology_errors:
-            n = self.preview_mgr.render_errors(self.topology_errors)
-            self.topo_status_lbl.setText(f"Rendered {n} error layer(s) under 'TopoAudit Errors' group.")
+            n = self._refresh_open_preview_on_map()
+            open_cnt = sum(1 for e in self.topology_errors if e.status == "OPEN")
+            self.topo_status_lbl.setText(
+                f"Rendered {open_cnt:,} open error(s) across {n} preview layer(s) under 'TopoAudit Errors'."
+            )
 
     def _on_error_row_clicked(self, row: int, _col: int):
         item = self.error_table.item(row, 0)
@@ -932,21 +1305,452 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         if err:
             self.preview_mgr.zoom_and_flash(err)
 
-    def _filter_error_table(self):
-        q = self.err_search.text().strip().lower()
-        sev_idx = self.err_sev_filter.currentIndex()
-        sev_target = self.err_sev_filter.currentText()
-        for row in range(self.error_table.rowCount()):
-            txt = " ".join(
-                (self.error_table.item(row, c).text().lower() if self.error_table.item(row, c) else "")
-                for c in (1, 2, 3, 6)
+    @staticmethod
+    def _style_status_item(item: QtWidgets.QTableWidgetItem, status: str):
+        item.setText(status)
+        if status == "FIXED":
+            item.setForeground(QtGui.QBrush(QtGui.QColor("#16A34A")))
+        elif status == "EXCEPTION":
+            item.setForeground(QtGui.QBrush(QtGui.QColor("#64748B")))
+        else:
+            item.setForeground(QtGui.QBrush(QtGui.QColor("#0F172A")))
+
+    def _selected_error_rows(self) -> List[tuple]:
+        """Return list of (row_index, TopologyError) for currently selected visible rows."""
+        rows = sorted({idx.row() for idx in self.error_table.selectedIndexes()})
+        result = []
+        for r in rows:
+            if self.error_table.isRowHidden(r):
+                continue
+            item = self.error_table.item(r, 0)
+            if item is None:
+                continue
+            err: Optional[TopologyError] = item.data(QtCore.Qt.UserRole)
+            if err is not None:
+                result.append((r, err))
+        return result
+
+    @staticmethod
+    def _feature_label_hint(layer, raw_fid) -> str:
+        """Return 'FID 10020 (NAMOBJ)' if a descriptive name attribute exists, else 'FID 10020'."""
+        base = f"FID {raw_fid}"
+        if layer is None:
+            return base
+        try:
+            fid_int = int(raw_fid)
+            feat = layer.getFeature(fid_int)
+            if not feat.isValid():
+                return base
+            for cand in ("namobj", "name", "nama", "label", "remark"):
+                for fld in layer.fields():
+                    if fld.name().lower() == cand:
+                        val = feat[fld.name()]
+                        if val is not None and str(val).strip() and str(val).strip().lower() != "null":
+                            txt = str(val).strip()
+                            if len(txt) > 22:
+                                txt = txt[:20] + ".."
+                            return f"{base} ({txt})"
+        except Exception:
+            pass
+        return base
+
+    def _highlight_feature_on_map(self, layer_name: str, raw_fid, color_hex: str = "#06B6D4"):
+        """Select and flash a specific feature on Map Canvas (used when hovering FID A / FID B menu items)."""
+        lyr = resolve_project_layer(layer_name)
+        if lyr is None:
+            return
+        try:
+            fid_int = int(raw_fid)
+        except (ValueError, TypeError):
+            return
+        lyr.selectByIds([fid_int])
+        if self.iface and self.iface.mapCanvas():
+            canvas = self.iface.mapCanvas()
+            feat = lyr.getFeature(fid_int)
+            if feat.isValid() and feat.hasGeometry() and not feat.geometry().isEmpty():
+                try:
+                    canvas.flashGeometries(
+                        [feat.geometry()],
+                        lyr.crs(),
+                        QtGui.QColor(color_hex),
+                        QtGui.QColor(color_hex),
+                        flashes=2,
+                        duration=300,
+                    )
+                except Exception:
+                    pass
+
+    def _on_error_context_menu(self, pos: QtCore.QPoint):
+        """Show dynamic right-click menu with navigation, rule-specific repairs, and exception toggles."""
+        idx = self.error_table.indexAt(pos)
+        if not idx.isValid():
+            return
+
+        # If right-clicked row isn't part of current selection, select it
+        if not self.error_table.selectionModel().isRowSelected(idx.row(), QtCore.QModelIndex()):
+            self.error_table.selectRow(idx.row())
+
+        selected = self._selected_error_rows()
+        if not selected:
+            return
+
+        first_row, first_err = selected[0]
+        errs = [e for _, e in selected]
+        menu = QtWidgets.QMenu(self)
+
+        is_single_pair = len(errs) == 1 and first_err.ref_feature_id is not None
+        live_lyr = resolve_project_layer(first_err.layer_name) if is_single_pair else None
+        lbl_a = self._feature_label_hint(live_lyr, first_err.feature_id) if is_single_pair else ""
+        lbl_b = self._feature_label_hint(live_lyr, first_err.ref_feature_id) if is_single_pair else ""
+
+        last_hover = {"key": None}
+
+        def _hover_fid(raw_fid, color_hex: str):
+            key = (first_err.layer_name, str(raw_fid))
+            if last_hover["key"] == key:
+                return
+            last_hover["key"] = key
+            self._highlight_feature_on_map(first_err.layer_name, raw_fid, color_hex)
+
+        # Navigation actions
+        act_zoom = menu.addAction("Zoom & Flash to Error")
+        act_zoom.triggered.connect(lambda: self.preview_mgr.zoom_and_flash(first_err))
+
+        if is_single_pair:
+            act_sel_a = menu.addAction(f"Select {lbl_a} [A] on Map")
+            act_sel_a.hovered.connect(lambda: _hover_fid(first_err.feature_id, "#06B6D4"))
+            act_sel_a.triggered.connect(
+                lambda: self._highlight_feature_on_map(first_err.layer_name, first_err.feature_id, "#06B6D4")
             )
-            match_q = (not q) or (q in txt)
-            sev = self.error_table.item(row, 4).text() if self.error_table.item(row, 4) else ""
-            match_s = (sev_idx == 0) or (sev == sev_target)
-            self.error_table.setRowHidden(row, not (match_q and match_s))
+            act_sel_b = menu.addAction(f"Select {lbl_b} [B] on Map")
+            act_sel_b.hovered.connect(lambda: _hover_fid(first_err.ref_feature_id, "#F97316"))
+            act_sel_b.triggered.connect(
+                lambda: self._highlight_feature_on_map(first_err.layer_name, first_err.ref_feature_id, "#F97316")
+            )
+            act_sel_both = menu.addAction("Select Both (A & B) on Map")
+            act_sel_both.triggered.connect(lambda: self._select_error_features_on_map(errs))
+        else:
+            act_sel = menu.addAction(f"Select Feature(s) on Map ({len(errs)} row(s))")
+            act_sel.triggered.connect(lambda: self._select_error_features_on_map(errs))
+
+        menu.addSeparator()
+
+        # Rule-specific interactive repair actions (only when all selected rows share same layer & rule_type)
+        same_layer = len({e.layer_name for e in errs}) == 1
+        same_rule = len({e.rule_type for e in errs}) == 1
+        open_errs = [e for e in errs if e.status != "FIXED"]
+
+        a_actions = {"fix_merge_keep_a", "fix_subtract_a", "fix_subtract_line_a", "fix_delete_dup_b"}
+        b_actions = {"fix_merge_keep_b", "fix_subtract_b", "fix_subtract_line_b", "fix_delete_dup_a"}
+
+        if same_layer and same_rule and open_errs:
+            fixes = get_available_fixes(first_err.rule_type)
+            if fixes:
+                prefix = f"Fix ({len(open_errs)}): " if len(open_errs) > 1 else "Fix: "
+                for fix in fixes:
+                    label = fix.label
+                    if is_single_pair:
+                        label = (
+                            label.replace("FID A", lbl_a)
+                            .replace("Feature A", lbl_a)
+                            .replace("Line A", lbl_a)
+                            .replace("FID B", lbl_b)
+                            .replace("Feature B", lbl_b)
+                            .replace("Line B", lbl_b)
+                        )
+                    act = menu.addAction(f"{prefix}{label}")
+                    act.setToolTip(fix.tooltip)
+                    if is_single_pair:
+                        if fix.action_id in a_actions:
+                            act.hovered.connect(lambda: _hover_fid(first_err.feature_id, "#06B6D4"))
+                        elif fix.action_id in b_actions:
+                            act.hovered.connect(lambda: _hover_fid(first_err.ref_feature_id, "#F97316"))
+                    act.triggered.connect(
+                        lambda _checked=False, f_id=fix.action_id, sel_rows=selected: self._run_interactive_fix(
+                            sel_rows, f_id
+                        )
+                    )
+            else:
+                no_fix = menu.addAction("(Manual review — no automatic fix for this rule)")
+                no_fix.setEnabled(False)
+        elif not open_errs:
+            done_act = menu.addAction("(Selected error(s) already FIXED)")
+            done_act.setEnabled(False)
+        else:
+            mix_act = menu.addAction("(Select errors of the same Layer & Rule for batch fix)")
+            mix_act.setEnabled(False)
+
+        menu.addSeparator()
+
+        # Exception / Restore actions
+        if any(e.status != "EXCEPTION" for e in errs):
+            act_exc = menu.addAction(f"Mark as Exception ({len(errs)} row(s))")
+            act_exc.triggered.connect(lambda: self._set_errors_status(selected, "EXCEPTION"))
+        if any(e.status != "OPEN" for e in errs):
+            act_open = menu.addAction(f"Restore to Open ({len(errs)} row(s))")
+            act_open.triggered.connect(lambda: self._set_errors_status(selected, "OPEN"))
+
+        menu.exec_(self.error_table.viewport().mapToGlobal(pos))
+
+    def _select_error_features_on_map(self, errors: List[TopologyError]):
+        by_layer: Dict[str, List[int]] = {}
+        for err in errors:
+            for raw_id in (err.feature_id, err.ref_feature_id):
+                try:
+                    if raw_id is not None:
+                        by_layer.setdefault(err.layer_name, []).append(int(raw_id))
+                except (ValueError, TypeError):
+                    pass
+        total_sel = 0
+        for lyr_name, fids in by_layer.items():
+            lyr = resolve_project_layer(lyr_name)
+            if lyr is not None:
+                lyr.selectByIds(list(set(fids)))
+                total_sel += len(set(fids))
+        if total_sel > 0:
+            self.topo_status_lbl.setText(f"Selected {total_sel} feature(s) on QGIS Map Canvas.")
+        else:
+            self.topo_status_lbl.setText("Target layer is not loaded in active QGIS Project to select features.")
+
+    def _run_interactive_fix(self, selected_rows: List[tuple], action_id: str):
+        errs = [e for _, e in selected_rows if e.status != "FIXED"]
+        if not errs:
+            return
+
+        # Infer tolerance / search_radius from matching configured rule if available
+        tol = 0.001
+        search_r = 50.0
+        for r in self.topology_rules:
+            if r.target_layer == errs[0].layer_name and r.enabled:
+                tol = max(1e-6, float(r.tolerance))
+                sr = float(r.params.get("search_radius", 0.0))
+                if sr > 0.0:
+                    search_r = sr
+                break
+
+        # Show live progress bar & enable Stop button during batch repair (especially for 1,000+ errors)
+        self._cancel_sync = False
+        self._last_ui_pump = time.monotonic()
+        show_prog = len(errs) > 1
+        if show_prog:
+            self.btn_run_topo.setEnabled(False)
+            self.btn_cancel_topo.setEnabled(True)
+            self.topo_progress.setVisible(True)
+            self.topo_progress.setValue(0)
+            self.topo_status_lbl.setText(f"Starting batch repair for {len(errs):,} error(s)...")
+            QtWidgets.QApplication.processEvents()
+
+        def _on_fix_progress(cur: int, tot: int, msg: str):
+            now = time.monotonic()
+            if cur == tot or (now - self._last_ui_pump >= 0.15):
+                self._last_ui_pump = now
+                self.topo_progress.setValue(int((cur / max(1, tot)) * 100))
+                self.topo_status_lbl.setText(msg)
+                QtWidgets.QApplication.processEvents()
+
+        try:
+            fixed_cnt, failed_cnt, msgs = apply_fixes(
+                errs,
+                action_id,
+                tolerance=tol,
+                search_radius=search_r,
+                on_progress=_on_fix_progress if show_prog else None,
+                cancel_check=self._check_cancel_sync if show_prog else None,
+            )
+        finally:
+            if show_prog:
+                self.btn_run_topo.setEnabled(True)
+                self.btn_cancel_topo.setEnabled(False)
+                self.topo_progress.setVisible(False)
+
+        # Feature-wide repairs resolve ALL sibling error rows for the same (layer, rule, FID)
+        # (e.g. exploding a 2-part MUST_BE_SINGLE_PART feature clears both part error rows & map markers!)
+        feature_wide_actions = {
+            "fix_explode_singlepart",
+            "fix_remove_dup_vertices",
+            "fix_make_valid",
+            "fix_delete_empty",
+            "fix_delete_overshoot",
+        }
+        if fixed_cnt > 0 and action_id in feature_wide_actions:
+            fixed_keys = {
+                (e.layer_name, e.rule_type, str(e.feature_id))
+                for e in errs
+                if e.status == "FIXED"
+            }
+            for row_idx in range(self.error_table.rowCount()):
+                no_item = self.error_table.item(row_idx, 0)
+                if no_item is None:
+                    continue
+                row_err: Optional[TopologyError] = no_item.data(QtCore.Qt.UserRole)
+                if (
+                    row_err is not None
+                    and row_err.status != "FIXED"
+                    and (row_err.layer_name, row_err.rule_type, str(row_err.feature_id)) in fixed_keys
+                ):
+                    row_err.status = "FIXED"
+                    st_item = self.error_table.item(row_idx, 7)
+                    if st_item is not None:
+                        self._style_status_item(st_item, "FIXED")
+
+        # Refresh Status cells in table for selected rows
+        for row_idx, err in selected_rows:
+            st_item = self.error_table.item(row_idx, 7)
+            if st_item is not None:
+                self._style_status_item(st_item, err.status)
+
+        if fixed_cnt > 0:
+            self._sync_error_filters(reset=False)
+            self._refresh_open_preview_on_map()
+            open_rem = sum(1 for e in self.topology_errors if e.status == "OPEN")
+            self.topo_status_lbl.setText(
+                f"Repaired {fixed_cnt} error(s)"
+                + (f" ({failed_cnt} skipped)" if failed_cnt else "")
+                + f" — {open_rem:,} open remaining. Press Ctrl+Z in QGIS to Undo, or Save Layer Edits to commit."
+            )
+        else:
+            reason = msgs[0] if msgs else "No changes were applied."
+            self.topo_status_lbl.setText(f"Repair not applied: {reason}")
+            QtWidgets.QMessageBox.warning(self, "Interactive Repair", reason)
+
+    def _set_errors_status(self, selected_rows: List[tuple], new_status: str):
+        for row_idx, err in selected_rows:
+            err.status = new_status
+            st_item = self.error_table.item(row_idx, 7)
+            if st_item is not None:
+                self._style_status_item(st_item, new_status)
+        self._sync_error_filters(reset=False)
+        self._refresh_open_preview_on_map()
+        open_rem = sum(1 for e in self.topology_errors if e.status == "OPEN")
+        self.topo_status_lbl.setText(
+            f"Updated {len(selected_rows)} error row(s) to '{new_status}' ({open_rem:,} open remaining on map)."
+        )
+
+    def _on_error_filter_changed(self):
+        if self._syncing_err_filters:
+            return
+        self._sync_error_filters(reset=False)
+
+    def _reset_error_filters(self):
+        self._sync_error_filters(reset=True)
+
+    def _sync_error_filters(self, reset: bool = False):
+        """
+        5-way bidirectional cascading dropdown filter (Layers, Rules, Severity, Geom, Status).
+        Each dropdown shows only values & counts compatible with the other 4 active filters.
+        """
+        if self._syncing_err_filters:
+            return
+        self._syncing_err_filters = True
+        try:
+            sel_layer = None if reset else self.err_layer_filter.currentData()
+            sel_rule = None if reset else self.err_rule_filter.currentData()
+            sel_sev = None if reset else self.err_sev_filter.currentData()
+            sel_geom = None if reset else self.err_geom_filter.currentData()
+            sel_status = None if reset else self.err_status_filter.currentData()
+
+            errs = self.topology_errors
+
+            def _repopulate(combo: QtWidgets.QComboBox, default_label: str, counts: Dict[str, int], current_val):
+                combo.blockSignals(True)
+                combo.clear()
+                combo.addItem(default_label, None)
+                for val in sorted(counts.keys()):
+                    combo.addItem(f"{val} ({counts[val]:,})", val)
+                if current_val is not None:
+                    idx = combo.findData(current_val)
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+                    else:
+                        current_val = None
+                        combo.setCurrentIndex(0)
+                else:
+                    combo.setCurrentIndex(0)
+                combo.blockSignals(False)
+                return current_val
+
+            def _count_facet(attr: str, f_layer, f_rule, f_sev, f_geom, f_status) -> Dict[str, int]:
+                c: Dict[str, int] = {}
+                for e in errs:
+                    if f_layer is not None and e.layer_name != f_layer:
+                        continue
+                    if f_rule is not None and e.rule_type != f_rule:
+                        continue
+                    if f_sev is not None and e.severity != f_sev:
+                        continue
+                    if f_geom is not None and e.geom_type != f_geom:
+                        continue
+                    if f_status is not None and e.status != f_status:
+                        continue
+                    v = getattr(e, attr) or ""
+                    c[v] = c.get(v, 0) + 1
+                return c
+
+            # Compute cascading options for each facet given the other 4 active selections
+            sel_layer = _repopulate(
+                self.err_layer_filter, "All Layers",
+                _count_facet("layer_name", None, sel_rule, sel_sev, sel_geom, sel_status), sel_layer
+            )
+            sel_rule = _repopulate(
+                self.err_rule_filter, "All Rules",
+                _count_facet("rule_type", sel_layer, None, sel_sev, sel_geom, sel_status), sel_rule
+            )
+            sel_sev = _repopulate(
+                self.err_sev_filter, "All Severity",
+                _count_facet("severity", sel_layer, sel_rule, None, sel_geom, sel_status), sel_sev
+            )
+            sel_geom = _repopulate(
+                self.err_geom_filter, "All Geom",
+                _count_facet("geom_type", sel_layer, sel_rule, sel_sev, None, sel_status), sel_geom
+            )
+            sel_status = _repopulate(
+                self.err_status_filter, "All Status",
+                _count_facet("status", sel_layer, sel_rule, sel_sev, sel_geom, None), sel_status
+            )
+
+            # Filter rows in error_table
+            total = self.error_table.rowCount()
+            visible = 0
+            for row in range(total):
+                lyr_txt = self.error_table.item(row, 1).text() if self.error_table.item(row, 1) else ""
+                rule_txt = self.error_table.item(row, 3).text() if self.error_table.item(row, 3) else ""
+                sev_txt = self.error_table.item(row, 4).text() if self.error_table.item(row, 4) else ""
+                geom_txt = self.error_table.item(row, 5).text() if self.error_table.item(row, 5) else ""
+                st_txt = self.error_table.item(row, 7).text() if self.error_table.item(row, 7) else ""
+
+                show_row = (
+                    (sel_layer is None or lyr_txt == sel_layer)
+                    and (sel_rule is None or rule_txt == sel_rule)
+                    and (sel_sev is None or sev_txt == sel_sev)
+                    and (sel_geom is None or geom_txt == sel_geom)
+                    and (sel_status is None or st_txt == sel_status)
+                )
+                self.error_table.setRowHidden(row, not show_row)
+                if show_row:
+                    visible += 1
+            self.err_count_lbl.setText(f"Showing {visible:,} / {total:,}")
+        finally:
+            self._syncing_err_filters = False
+
+    def _errors_for_export(self) -> List[TopologyError]:
+        """Return either all errors or only currently visible/filtered rows based on checkbox."""
+        if not self.err_export_filtered_cb.isChecked():
+            return list(self.topology_errors)
+        visible_errs: List[TopologyError] = []
+        for row in range(self.error_table.rowCount()):
+            if self.error_table.isRowHidden(row):
+                continue
+            item = self.error_table.item(row, 0)
+            err: Optional[TopologyError] = item.data(QtCore.Qt.UserRole) if item else None
+            if err is not None:
+                visible_errs.append(err)
+        return visible_errs
 
     def _export_topology_gpkg(self):
+        errs = self._errors_for_export()
+        if not errs:
+            QtWidgets.QMessageBox.information(self, "Export", "No errors to export under current filter.")
+            return
         fp, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save Topology Errors GeoPackage",
             f"TopoAudit_Errors_{datetime.now().strftime('%Y%m%d_%H%M%S')}.gpkg",
@@ -954,13 +1758,17 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         )
         if not fp:
             return
-        ok, msg = export_errors_to_geopackage(self.topology_errors, fp)
+        ok, msg = export_errors_to_geopackage(errs, fp)
         if ok:
-            QtWidgets.QMessageBox.information(self, "Exported", f"GeoPackage saved:\n{fp}\n\n{msg}")
+            QtWidgets.QMessageBox.information(self, "Exported", f"GeoPackage saved ({len(errs):,} error(s)):\n{fp}\n\n{msg}")
         else:
             QtWidgets.QMessageBox.critical(self, "Export Error", msg)
 
     def _export_topology_excel(self):
+        errs = self._errors_for_export()
+        if not errs:
+            QtWidgets.QMessageBox.information(self, "Export", "No errors to export under current filter.")
+            return
         fp, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save Topology Report Excel",
             f"TopoAudit_Report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx",
@@ -969,12 +1777,16 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         if not fp:
             return
         try:
-            export_topology_excel(self.topology_errors, self.topology_stats, fp)
-            QtWidgets.QMessageBox.information(self, "Exported", f"Saved:\n{fp}")
+            export_topology_excel(errs, self.topology_stats, fp)
+            QtWidgets.QMessageBox.information(self, "Exported", f"Saved ({len(errs):,} error(s)):\n{fp}")
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Export Error", str(exc))
 
     def _export_topology_csv(self):
+        errs = self._errors_for_export()
+        if not errs:
+            QtWidgets.QMessageBox.information(self, "Export", "No errors to export under current filter.")
+            return
         fp, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save Topology Report CSV",
             f"TopoAudit_Report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
@@ -983,8 +1795,8 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         if not fp:
             return
         try:
-            export_topology_csv(self.topology_errors, fp)
-            QtWidgets.QMessageBox.information(self, "Exported", f"Saved:\n{fp}")
+            export_topology_csv(errs, fp)
+            QtWidgets.QMessageBox.information(self, "Exported", f"Saved ({len(errs):,} error(s)):\n{fp}")
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Export Error", str(exc))
 
@@ -994,25 +1806,34 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
                 background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0F172A, stop:1 #1E293B);
                 border-radius: 6px;
             }
-            QLabel#appTitle { font-size: 12pt; font-weight: bold; color: #FFFFFF; }
-            QLabel#appSubtitle { font-size: 8.5pt; color: #94A3B8; }
-            QLabel#engineBadge {
-                background-color: #0284C7; color: white; font-size: 8pt;
-                font-weight: bold; padding: 3px 8px; border-radius: 5px;
+            QLabel#appTitle { font-size: 11.5pt; font-weight: bold; color: #FFFFFF; }
+            QLabel#appSubtitle { font-size: 8pt; color: #94A3B8; }
+            QPushButton {
+                background-color: #F8FAFC; color: #0F172A;
+                border: 1px solid #CBD5E1; border-radius: 4px;
+                padding: 3px 7px; min-width: 0px; font-size: 8.5pt;
             }
+            QPushButton:hover { background-color: #E2E8F0; border-color: #94A3B8; }
+            QPushButton:disabled { background-color: #F1F5F9; color: #94A3B8; border-color: #E2E8F0; }
+            QPushButton#headerBtn {
+                background-color: #334155; color: #F8FAFC; font-size: 8pt;
+                font-weight: bold; border: 1px solid #475569; border-radius: 4px;
+                padding: 3px 7px;
+            }
+            QPushButton#headerBtn:hover { background-color: #0284C7; border-color: #0284C7; }
             QPushButton#primaryBtn {
                 background-color: #0284C7; color: white; font-weight: bold;
-                border: none; border-radius: 5px; padding: 5px 12px;
+                border: none; border-radius: 4px; padding: 3px 8px;
             }
             QPushButton#primaryBtn:hover { background-color: #0369A1; }
             QPushButton#tealBtn {
                 background-color: #0D9488; color: white; font-weight: bold;
-                border: none; border-radius: 5px; padding: 5px 10px;
+                border: none; border-radius: 4px; padding: 3px 7px;
             }
             QPushButton#tealBtn:hover { background-color: #0F766E; }
             QPushButton#successBtn {
                 background-color: #16A34A; color: white; font-weight: bold;
-                border: none; border-radius: 5px; padding: 5px 10px;
+                border: none; border-radius: 4px; padding: 3px 7px;
             }
             QPushButton#successBtn:hover { background-color: #15803D; }
         """)

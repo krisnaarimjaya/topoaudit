@@ -2,15 +2,146 @@
 ui/dialogs.py
 Dialogs for TopoAudit:
 - FieldDetailDialog: inspects layer attribute schema
-- AddRuleDialog: dynamically populated from RuleRegistry.all_metadata()
+- AddRuleDialog: multi-select Topology Rules & Target Layers with live vector
+  illustrations, bidirectional geometry cascading filter, and auto-pairing.
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from qgis.PyQt import QtCore, QtWidgets
+from qgis.PyQt import QtCore, QtGui, QtWidgets
 
 from ..core.models import TopologyRule
 from ..topology import RuleRegistry
+from ..topology.base_rule import RuleMetadata
+from .rule_illustrations import RuleIllustrationWidget
+
+
+class MultiSelectFieldButton(QtWidgets.QToolButton):
+    """
+    Compact multi-select dropdown button with an embedded checkable field list.
+    Allows checking multiple attribute fields in one popup without closing on each click.
+    """
+
+    selectionChanged = QtCore.pyqtSignal(str)
+
+    def __init__(
+        self,
+        available_fields: List[str],
+        selected_csv: str = "",
+        placeholder: str = "Select attribute field(s)...",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._placeholder = placeholder
+        self._syncing = False
+
+        self.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.setStyleSheet(
+            "QToolButton { text-align: left; padding: 4px 20px 4px 8px; "
+            "border: 1px solid #CBD5E1; border-radius: 3px; background: white; }"
+            "QToolButton:hover { border-color: #0284C7; }"
+        )
+
+        self._menu = QtWidgets.QMenu(self)
+        container = QtWidgets.QWidget(self._menu)
+        v_lay = QtWidgets.QVBoxLayout(container)
+        v_lay.setContentsMargins(6, 6, 6, 6)
+        v_lay.setSpacing(4)
+
+        self._search = QtWidgets.QLineEdit()
+        self._search.setPlaceholderText("Filter fields...")
+        self._search.textChanged.connect(self._filter_items)
+        v_lay.addWidget(self._search)
+
+        self._list = QtWidgets.QListWidget()
+        self._list.setMinimumWidth(230)
+        self._list.setMaximumHeight(190)
+        self._list.setAlternatingRowColors(True)
+        self._list.itemChanged.connect(self._on_item_changed)
+        v_lay.addWidget(self._list)
+
+        btn_row = QtWidgets.QHBoxLayout()
+        btn_row.setSpacing(4)
+        self._clear_btn = QtWidgets.QPushButton("Clear")
+        self._clear_btn.clicked.connect(self.clear_selection)
+        btn_row.addWidget(self._clear_btn)
+        btn_row.addStretch()
+        done_btn = QtWidgets.QPushButton("Done")
+        done_btn.clicked.connect(self._menu.close)
+        btn_row.addWidget(done_btn)
+        v_lay.addLayout(btn_row)
+
+        act = QtWidgets.QWidgetAction(self._menu)
+        act.setDefaultWidget(container)
+        self._menu.addAction(act)
+        self.setMenu(self._menu)
+
+        self.set_fields(available_fields, selected_csv)
+
+    def set_fields(self, available_fields: List[str], selected_csv: str = ""):
+        selected_set = {s.strip().lower() for s in (selected_csv or "").split(",") if s.strip()}
+        self._syncing = True
+        try:
+            self._list.clear()
+            for fname in available_fields:
+                it = QtWidgets.QListWidgetItem(fname)
+                it.setFlags(it.flags() | QtCore.Qt.ItemIsUserCheckable)
+                it.setCheckState(
+                    QtCore.Qt.Checked if fname.lower() in selected_set else QtCore.Qt.Unchecked
+                )
+                self._list.addItem(it)
+            if not available_fields:
+                it = QtWidgets.QListWidgetItem("(No attribute fields found)")
+                it.setFlags(it.flags() & ~QtCore.Qt.ItemIsEnabled)
+                self._list.addItem(it)
+        finally:
+            self._syncing = False
+        self._update_label()
+
+    def selected_fields(self) -> List[str]:
+        res: List[str] = []
+        for i in range(self._list.count()):
+            it = self._list.item(i)
+            if (it.flags() & QtCore.Qt.ItemIsEnabled) and it.checkState() == QtCore.Qt.Checked:
+                res.append(it.text())
+        return res
+
+    def selected_csv(self) -> str:
+        return ", ".join(self.selected_fields())
+
+    def clear_selection(self):
+        self._syncing = True
+        try:
+            for i in range(self._list.count()):
+                it = self._list.item(i)
+                if it.flags() & QtCore.Qt.ItemIsEnabled:
+                    it.setCheckState(QtCore.Qt.Unchecked)
+        finally:
+            self._syncing = False
+        self._update_label()
+        self.selectionChanged.emit("")
+
+    def _filter_items(self, text: str):
+        q = text.strip().lower()
+        for i in range(self._list.count()):
+            it = self._list.item(i)
+            it.setHidden(bool(q) and q not in it.text().lower())
+
+    def _on_item_changed(self, _item):
+        if self._syncing:
+            return
+        self._update_label()
+        self.selectionChanged.emit(self.selected_csv())
+
+    def _update_label(self):
+        sel = self.selected_fields()
+        if not sel:
+            self.setText(self._placeholder)
+        elif len(sel) <= 3:
+            self.setText(", ".join(sel))
+        else:
+            self.setText(f"{', '.join(sel[:2])} (+{len(sel) - 2} more)")
 
 
 class FieldDetailDialog(QtWidgets.QDialog):
@@ -63,172 +194,766 @@ class FieldDetailDialog(QtWidgets.QDialog):
 
 class AddRuleDialog(QtWidgets.QDialog):
     """
-    Dialog to add a topology rule manually.
-    Dynamically reads all registered rules from RuleRegistry so newly added rules
-    automatically appear with proper geometry-type filtering.
+    Enhanced Topology Rule Builder:
+    - Live vector illustration + description for every topology rule.
+    - Multi-select Rules AND multi-select Target Layers (A).
+    - Bidirectional cascading filter:
+        * Selecting Rules filters compatible Target Layers (union of geometry types).
+        * Selecting Target Layers filters compatible Rules (union of geometry types).
+    - Automatically pairs each checked Rule only with geometry-compatible checked Target Layers.
     """
 
     def __init__(self, layers_metadata: Dict[str, Dict[str, Any]], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Add Topology Rule")
-        self.resize(560, 400)
-        self.layers_metadata = layers_metadata
-        self.rule_metas = sorted(
+        self.setWindowTitle("Add Topology Rule(s)")
+        self.resize(800, 590)
+        self.setMinimumSize(680, 500)
+
+        # Keep only spatial layers (exclude non-spatial TABLE)
+        self.layers_metadata: Dict[str, Dict[str, Any]] = {
+            name: info
+            for name, info in sorted(layers_metadata.items())
+            if str(info.get("category", "UNKNOWN")).upper() != "TABLE"
+        }
+        self.rule_metas: List[RuleMetadata] = sorted(
             RuleRegistry.all_metadata(),
             key=lambda m: (m.category, m.display_name),
         )
+
+        # Anchor tracks which side initiated cascading filtering ("rules", "targets", or None)
+        self._filter_anchor: Optional[str] = None
+        self._syncing = False
+        # Per-rule advanced parameters configured by user: {rule_code: {param_key: value}}
+        self._rule_params: Dict[str, Dict[str, Any]] = {}
+
         self._init_ui()
+
+    # ==========================================================================
+    # UI Setup
+    # ==========================================================================
 
     def _init_ui(self):
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+
+        # --- Top: Rule Illustration & Description Card ---
+        preview_card = QtWidgets.QFrame()
+        preview_card.setObjectName("previewCard")
+        preview_card.setStyleSheet(
+            "QFrame#previewCard { background-color: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 7px; }"
+        )
+        p_lay = QtWidgets.QHBoxLayout(preview_card)
+        p_lay.setContentsMargins(10, 10, 12, 10)
+        p_lay.setSpacing(12)
+
+        self.illustration = RuleIllustrationWidget(self)
+        p_lay.addWidget(self.illustration)
+
+        info_col = QtWidgets.QVBoxLayout()
+        info_col.setSpacing(4)
+
+        self.rule_title_lbl = QtWidgets.QLabel()
+        self.rule_title_lbl.setWordWrap(True)
+        self.rule_title_lbl.setStyleSheet("font-size: 10.5pt; font-weight: bold; color: #0F172A;")
+        info_col.addWidget(self.rule_title_lbl)
+
+        self.rule_badge_lbl = QtWidgets.QLabel()
+        self.rule_badge_lbl.setWordWrap(True)
+        self.rule_badge_lbl.setStyleSheet("font-size: 8pt; font-weight: bold; color: #0369A1;")
+        info_col.addWidget(self.rule_badge_lbl)
 
         self.hint_lbl = QtWidgets.QLabel()
         self.hint_lbl.setWordWrap(True)
-        self.hint_lbl.setStyleSheet(
-            "background-color: #EFF6FF; color: #1E40AF; border: 1px solid #BFDBFE; "
-            "border-radius: 6px; padding: 8px 10px; font-size: 9pt;"
+        self.hint_lbl.setStyleSheet("font-size: 9pt; color: #1E3A8A;")
+        info_col.addWidget(self.hint_lbl, 1)
+
+        tip_lbl = QtWidgets.QLabel(
+            "Tip: Click any rule to preview its illustration. Check multiple rules and/or target layers — "
+            "bidirectional geometry filtering automatically pairs only compatible matches."
         )
-        layout.addWidget(self.hint_lbl)
+        tip_lbl.setWordWrap(True)
+        tip_lbl.setStyleSheet("font-size: 7.8pt; color: #475569; font-style: italic;")
+        info_col.addWidget(tip_lbl)
 
-        form = QtWidgets.QFormLayout()
-        form.setSpacing(10)
+        p_lay.addLayout(info_col, 1)
+        layout.addWidget(preview_card)
 
-        self.rule_combo = QtWidgets.QComboBox()
-        for meta in self.rule_metas:
-            self.rule_combo.addItem(meta.display_name, meta)
-        self.rule_combo.currentIndexChanged.connect(self._on_rule_changed)
-        form.addRow("Topology Rule:", self.rule_combo)
+        # --- Middle: Dual Checkable Lists (Rules <-> Target Layers) ---
+        lists_splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        lists_splitter.setChildrenCollapsible(False)
 
-        self.target_combo = QtWidgets.QComboBox()
-        form.addRow("Target Layer (A):", self.target_combo)
+        # Left Pane: Topology Rules
+        rules_box = QtWidgets.QGroupBox("1. Topology Rules (Multi-Select)")
+        rules_lay = QtWidgets.QVBoxLayout(rules_box)
+        rules_lay.setContentsMargins(8, 8, 8, 8)
+        rules_lay.setSpacing(6)
 
+        r_ctrl = QtWidgets.QHBoxLayout()
+        r_ctrl.setSpacing(4)
+        self.rule_search = QtWidgets.QLineEdit()
+        self.rule_search.setPlaceholderText("Search rules...")
+        self.rule_search.textChanged.connect(self._apply_search_filters)
+        r_ctrl.addWidget(self.rule_search, 1)
+
+        self.btn_rules_all = QtWidgets.QPushButton("All")
+        self.btn_rules_all.setToolTip("Check all visible compatible rules")
+        self.btn_rules_all.setFixedWidth(44)
+        self.btn_rules_all.clicked.connect(self._check_all_compatible_rules)
+        r_ctrl.addWidget(self.btn_rules_all)
+
+        self.btn_rules_clear = QtWidgets.QPushButton("Clear")
+        self.btn_rules_clear.setToolTip("Uncheck all rules")
+        self.btn_rules_clear.setFixedWidth(50)
+        self.btn_rules_clear.clicked.connect(self._clear_checked_rules)
+        r_ctrl.addWidget(self.btn_rules_clear)
+        rules_lay.addLayout(r_ctrl)
+
+        self.rule_list = QtWidgets.QListWidget()
+        self.rule_list.setAlternatingRowColors(True)
+        self.rule_list.currentItemChanged.connect(self._on_rule_highlighted)
+        self.rule_list.itemChanged.connect(self._on_rule_check_changed)
+        rules_lay.addWidget(self.rule_list, 1)
+
+        lists_splitter.addWidget(rules_box)
+
+        # Right Pane: Target Layers (A)
+        targets_box = QtWidgets.QGroupBox("2. Target Layers (A) (Multi-Select)")
+        targets_lay = QtWidgets.QVBoxLayout(targets_box)
+        targets_lay.setContentsMargins(8, 8, 8, 8)
+        targets_lay.setSpacing(6)
+
+        t_ctrl = QtWidgets.QHBoxLayout()
+        t_ctrl.setSpacing(4)
+        self.target_search = QtWidgets.QLineEdit()
+        self.target_search.setPlaceholderText("Search target layers...")
+        self.target_search.textChanged.connect(self._apply_search_filters)
+        t_ctrl.addWidget(self.target_search, 1)
+
+        self.btn_targets_all = QtWidgets.QPushButton("All")
+        self.btn_targets_all.setToolTip("Check all visible compatible target layers")
+        self.btn_targets_all.setFixedWidth(44)
+        self.btn_targets_all.clicked.connect(self._check_all_compatible_targets)
+        t_ctrl.addWidget(self.btn_targets_all)
+
+        self.btn_targets_clear = QtWidgets.QPushButton("Clear")
+        self.btn_targets_clear.setToolTip("Uncheck all target layers")
+        self.btn_targets_clear.setFixedWidth(50)
+        self.btn_targets_clear.clicked.connect(self._clear_checked_targets)
+        t_ctrl.addWidget(self.btn_targets_clear)
+        targets_lay.addLayout(t_ctrl)
+
+        self.target_list = QtWidgets.QListWidget()
+        self.target_list.setAlternatingRowColors(True)
+        self.target_list.itemChanged.connect(self._on_target_check_changed)
+        targets_lay.addWidget(self.target_list, 1)
+
+        lists_splitter.addWidget(targets_box)
+        lists_splitter.setSizes([410, 360])
+        layout.addWidget(lists_splitter, 1)
+
+        # --- Bottom: Reference Layer, Tolerance & Severity ---
+        opts_frame = QtWidgets.QFrame()
+        opts_layout = QtWidgets.QGridLayout(opts_frame)
+        opts_layout.setContentsMargins(2, 2, 2, 2)
+        opts_layout.setHorizontalSpacing(10)
+        opts_layout.setVerticalSpacing(6)
+
+        opts_layout.addWidget(QtWidgets.QLabel("Reference Layer (B):"), 0, 0)
         self.ref_combo = QtWidgets.QComboBox()
-        form.addRow("Reference Layer (B):", self.ref_combo)
+        self.ref_combo.currentIndexChanged.connect(self._update_summary)
+        opts_layout.addWidget(self.ref_combo, 0, 1, 1, 3)
+
+        opts_layout.addWidget(QtWidgets.QLabel("Tolerance:"), 1, 0)
+        tol_box = QtWidgets.QHBoxLayout()
+        tol_box.setSpacing(6)
+        self.use_default_tol_cb = QtWidgets.QCheckBox("Rule Default")
+        self.use_default_tol_cb.setChecked(True)
+        self.use_default_tol_cb.setToolTip("Use each rule's recommended default tolerance")
+        self.use_default_tol_cb.toggled.connect(self._on_default_tol_toggled)
+        tol_box.addWidget(self.use_default_tol_cb)
 
         self.tol_spin = QtWidgets.QDoubleSpinBox()
         self.tol_spin.setRange(0.0, 1000.0)
         self.tol_spin.setDecimals(4)
         self.tol_spin.setSingleStep(0.001)
+        self.tol_spin.setValue(0.0010)
         self.tol_spin.setSuffix(" m")
-        form.addRow("Tolerance:", self.tol_spin)
+        self.tol_spin.setEnabled(False)
+        tol_box.addWidget(self.tol_spin, 1)
+        opts_layout.addLayout(tol_box, 1, 1)
 
+        opts_layout.addWidget(QtWidgets.QLabel("Severity:"), 1, 2)
         self.severity_combo = QtWidgets.QComboBox()
-        self.severity_combo.addItems(["CRITICAL", "WARNING", "INFO"])
-        form.addRow("Severity:", self.severity_combo)
+        self.severity_combo.addItems(["Rule Default", "CRITICAL", "WARNING", "INFO"])
+        opts_layout.addWidget(self.severity_combo, 1, 3)
 
-        layout.addLayout(form)
+        opts_layout.setColumnStretch(1, 1)
+        opts_layout.setColumnStretch(3, 1)
+        layout.addWidget(opts_frame)
 
-        self.warn_lbl = QtWidgets.QLabel()
-        self.warn_lbl.setWordWrap(True)
-        self.warn_lbl.setStyleSheet(
-            "background-color: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; "
-            "border-radius: 5px; padding: 6px 10px; font-weight: bold;"
+        # --- Dynamic Advanced Parameters Box (shown for rules with ParamSpecs) ---
+        self.params_group = QtWidgets.QGroupBox("Advanced Parameters")
+        self.params_layout = QtWidgets.QGridLayout(self.params_group)
+        self.params_layout.setContentsMargins(10, 8, 10, 8)
+        self.params_layout.setHorizontalSpacing(12)
+        self.params_layout.setVerticalSpacing(6)
+        self.params_group.setVisible(False)
+        layout.addWidget(self.params_group)
+
+        # Warning / Summary banner
+        self.summary_lbl = QtWidgets.QLabel()
+        self.summary_lbl.setWordWrap(True)
+        self.summary_lbl.setStyleSheet(
+            "background-color: #F8FAFC; color: #334155; border: 1px solid #CBD5E1; "
+            "border-radius: 5px; padding: 6px 10px; font-size: 8.5pt; font-weight: bold;"
         )
-        self.warn_lbl.setVisible(False)
-        layout.addWidget(self.warn_lbl)
+        layout.addWidget(self.summary_lbl)
 
+        # Action Buttons
         btn_row = QtWidgets.QHBoxLayout()
         btn_row.addStretch()
         cancel_btn = QtWidgets.QPushButton("Cancel")
         cancel_btn.clicked.connect(self.reject)
-        self.ok_btn = QtWidgets.QPushButton("Add Rule")
+        self.ok_btn = QtWidgets.QPushButton("Add Rule(s)")
         self.ok_btn.setDefault(True)
+        self.ok_btn.setStyleSheet(
+            "QPushButton { background-color: #0284C7; color: white; font-weight: bold; "
+            "border: none; border-radius: 4px; padding: 6px 14px; }"
+            "QPushButton:hover { background-color: #0369A1; }"
+            "QPushButton:disabled { background-color: #94A3B8; }"
+        )
         self.ok_btn.clicked.connect(self.accept)
         btn_row.addWidget(cancel_btn)
         btn_row.addWidget(self.ok_btn)
         layout.addLayout(btn_row)
 
-        self._on_rule_changed()
+        # Populate lists
+        self._populate_lists()
+        if self.rule_list.count() > 0:
+            self.rule_list.setCurrentRow(0)
+        self._apply_cascading_filter()
 
-    def _on_rule_changed(self):
-        meta = self.rule_combo.currentData()
+    # ==========================================================================
+    # List Population & Preview
+    # ==========================================================================
+
+    def _populate_lists(self):
+        self._syncing = True
+        try:
+            self.rule_list.clear()
+            for meta in self.rule_metas:
+                item = QtWidgets.QListWidgetItem(meta.display_name)
+                item.setData(QtCore.Qt.UserRole, meta)
+                item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+                item.setCheckState(QtCore.Qt.Unchecked)
+                item.setToolTip(meta.description or meta.display_name)
+                self.rule_list.addItem(item)
+
+            self.target_list.clear()
+            for name, info in self.layers_metadata.items():
+                geom = info.get("geom_type", "Unknown")
+                cat = str(info.get("category", "UNKNOWN")).upper()
+                item = QtWidgets.QListWidgetItem(f"{name}  [{geom}]")
+                item.setData(QtCore.Qt.UserRole, (name, cat, geom))
+                item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+                item.setCheckState(QtCore.Qt.Unchecked)
+                item.setToolTip(f"Layer: {name} | Geometry: {geom} ({cat})")
+                self.target_list.addItem(item)
+        finally:
+            self._syncing = False
+
+    def _on_rule_highlighted(
+        self,
+        current: Optional[QtWidgets.QListWidgetItem],
+        _previous: Optional[QtWidgets.QListWidgetItem],
+    ):
+        if current is None:
+            return
+        meta: Optional[RuleMetadata] = current.data(QtCore.Qt.UserRole)
         if meta is None:
             return
 
-        self.hint_lbl.setText(meta.description or meta.display_name)
-        self.tol_spin.setValue(meta.default_tolerance)
-        self.severity_combo.setCurrentText(meta.default_severity)
+        self.illustration.set_rule(meta.code, meta.category)
+        self.rule_title_lbl.setText(meta.display_name)
 
-        # Populate Target Layer (A)
-        self.target_combo.clear()
-        eligible_a = [
-            (name, info)
-            for name, info in sorted(self.layers_metadata.items())
-            if info.get("category") != "TABLE"
-            and (info.get("category") in meta.target_categories or info.get("category") == "UNKNOWN")
-        ]
-        if eligible_a:
-            for name, info in eligible_a:
-                self.target_combo.addItem(f"{name}  [{info.get('geom_type', '')}]", name)
-            self.target_combo.setEnabled(True)
-        else:
-            self.target_combo.addItem("(No compatible target layer available)", None)
-            self.target_combo.setEnabled(False)
-
-        # Populate Reference Layer (B)
-        self.ref_combo.clear()
-        has_valid_ref = True
+        target_txt = ", ".join(c for c in meta.target_categories if c != "UNKNOWN") or "ANY"
         if meta.ref_categories:
+            ref_txt = f"Reference (B): {', '.join(meta.ref_categories)}"
+        else:
+            ref_txt = "Intra-Layer"
+        self.rule_badge_lbl.setText(
+            f"Target (A): {target_txt}   |   {ref_txt}   |   Default Tol: {meta.default_tolerance:.4f} m   |   {meta.default_severity}"
+        )
+        self.hint_lbl.setText(meta.description or meta.display_name)
+
+        if self.use_default_tol_cb.isChecked() and len(self._checked_rules()) <= 1:
+            self.tol_spin.setValue(meta.default_tolerance)
+
+        self._rebuild_params_ui(meta)
+
+    def _available_fields_for_rule(self, meta: RuleMetadata) -> List[str]:
+        """
+        Return attribute field names gathered during Tab 1 Data Audit for target layers
+        compatible with `meta`. Common fields shared across all checked layers come first.
+        """
+        checked_targets = [
+            name for name, cat, _ in self._checked_targets()
+            if self._is_pair_compatible(meta, cat)
+        ]
+        target_names = checked_targets or [
+            name for name, info in self.layers_metadata.items()
+            if self._is_pair_compatible(meta, str(info.get("category", "UNKNOWN")).upper())
+        ]
+
+        field_sets: List[List[str]] = []
+        for name in target_names:
+            flds = self.layers_metadata.get(name, {}).get("fields") or []
+            if flds:
+                field_sets.append(list(flds))
+
+        if not field_sets:
+            return []
+
+        # Fields present in all selected layers first, then remaining fields alphabetically
+        common = set(field_sets[0])
+        for fs in field_sets[1:]:
+            common &= set(fs)
+        all_fields: Set[str] = set()
+        for fs in field_sets:
+            all_fields.update(fs)
+
+        common_sorted = sorted(common, key=str.lower)
+        others_sorted = sorted(all_fields - common, key=str.lower)
+        return common_sorted + others_sorted
+
+    def _rebuild_params_ui(self, meta: RuleMetadata):
+        """Dynamically render rule-specific Advanced Parameters."""
+        while self.params_layout.count():
+            item = self.params_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+        specs = getattr(meta, "param_specs", ())
+        if not specs:
+            self.params_group.setVisible(False)
+            return
+
+        self.params_group.setTitle(f"Advanced Parameters — {meta.display_name}")
+        stored = self._rule_params.get(meta.code, {})
+        avail_fields = self._available_fields_for_rule(meta)
+
+        for idx, spec in enumerate(specs):
+            row = idx // 2
+            col_base = (idx % 2) * 2
+            current_val = stored.get(spec.key, spec.default)
+
+            if spec.param_type == "bool":
+                cb = QtWidgets.QCheckBox(spec.label)
+                cb.setChecked(bool(current_val))
+                cb.setToolTip(spec.tooltip)
+                cb.toggled.connect(
+                    lambda checked, code=meta.code, s=spec: self._set_rule_param(code, s, bool(checked))
+                )
+                self.params_layout.addWidget(cb, row, col_base, 1, 2)
+            elif spec.param_type == "float":
+                lbl = QtWidgets.QLabel(f"{spec.label}:")
+                lbl.setToolTip(spec.tooltip)
+                spin = QtWidgets.QDoubleSpinBox()
+                spin.setRange(spec.min_val, spec.max_val)
+                spin.setDecimals(spec.decimals)
+                spin.setSingleStep(spec.step)
+                if spec.unit:
+                    spin.setSuffix(f" {spec.unit}")
+                spin.setValue(float(current_val))
+                spin.setToolTip(spec.tooltip)
+                spin.valueChanged.connect(
+                    lambda val, code=meta.code, s=spec: self._set_rule_param(code, s, float(val))
+                )
+                self.params_layout.addWidget(lbl, row, col_base)
+                self.params_layout.addWidget(spin, row, col_base + 1)
+            elif spec.param_type == "field_multi":
+                lbl = QtWidgets.QLabel(f"{spec.label}:")
+                lbl.setToolTip(spec.tooltip)
+                ms_btn = MultiSelectFieldButton(
+                    available_fields=avail_fields,
+                    selected_csv=str(current_val),
+                    placeholder=spec.placeholder or "Select attribute field(s)...",
+                    parent=self.params_group,
+                )
+                ms_btn.setToolTip(spec.tooltip)
+                ms_btn.selectionChanged.connect(
+                    lambda csv_txt, code=meta.code, s=spec: self._set_rule_param(code, s, csv_txt)
+                )
+                self.params_layout.addWidget(lbl, row, col_base)
+                self.params_layout.addWidget(ms_btn, row, col_base + 1)
+            elif spec.param_type == "field_single":
+                lbl = QtWidgets.QLabel(f"{spec.label}:")
+                lbl.setToolTip(spec.tooltip)
+                combo = QtWidgets.QComboBox()
+                combo.setEditable(True)
+                combo.addItem("(None)", "")
+                for fn in avail_fields:
+                    combo.addItem(fn, fn)
+                cur_str = str(current_val).strip()
+                if cur_str:
+                    cidx = combo.findText(cur_str, QtCore.Qt.MatchFixedString)
+                    if cidx >= 0:
+                        combo.setCurrentIndex(cidx)
+                    else:
+                        combo.setCurrentText(cur_str)
+                combo.setToolTip(spec.tooltip)
+                combo.currentTextChanged.connect(
+                    lambda txt, code=meta.code, s=spec: self._set_rule_param(
+                        code, s, "" if txt.strip() == "(None)" else txt.strip()
+                    )
+                )
+                self.params_layout.addWidget(lbl, row, col_base)
+                self.params_layout.addWidget(combo, row, col_base + 1)
+            else:
+                lbl = QtWidgets.QLabel(f"{spec.label}:")
+                lbl.setToolTip(spec.tooltip)
+                edit = QtWidgets.QLineEdit(str(current_val))
+                edit.setPlaceholderText(spec.placeholder)
+                edit.setToolTip(spec.tooltip)
+                edit.textChanged.connect(
+                    lambda txt, code=meta.code, s=spec: self._set_rule_param(code, s, txt.strip())
+                )
+                self.params_layout.addWidget(lbl, row, col_base)
+                self.params_layout.addWidget(edit, row, col_base + 1)
+
+        self.params_layout.setColumnStretch(1, 1)
+        self.params_layout.setColumnStretch(3, 1)
+        self.params_group.setVisible(True)
+
+    def _set_rule_param(self, rule_code: str, spec, value: Any):
+        bucket = self._rule_params.setdefault(rule_code, {})
+        if value == spec.default or (isinstance(value, str) and not value):
+            bucket.pop(spec.key, None)
+            if not bucket:
+                self._rule_params.pop(rule_code, None)
+        else:
+            bucket[spec.key] = value
+
+    def _on_default_tol_toggled(self, checked: bool):
+        self.tol_spin.setEnabled(not checked)
+
+    # ==========================================================================
+    # Bidirectional Cascading Filter (Rules <-> Target Layers)
+    # ==========================================================================
+
+    def _checked_rules(self) -> List[RuleMetadata]:
+        res: List[RuleMetadata] = []
+        for i in range(self.rule_list.count()):
+            it = self.rule_list.item(i)
+            if it.checkState() == QtCore.Qt.Checked:
+                res.append(it.data(QtCore.Qt.UserRole))
+        return res
+
+    def _checked_targets(self) -> List[Tuple[str, str, str]]:
+        res: List[Tuple[str, str, str]] = []
+        for i in range(self.target_list.count()):
+            it = self.target_list.item(i)
+            if it.checkState() == QtCore.Qt.Checked:
+                res.append(it.data(QtCore.Qt.UserRole))
+        return res
+
+    @staticmethod
+    def _is_pair_compatible(meta: RuleMetadata, target_cat: str) -> bool:
+        return target_cat in meta.target_categories or target_cat == "UNKNOWN"
+
+    def _on_rule_check_changed(self, item: QtWidgets.QListWidgetItem):
+        if self._syncing:
+            return
+        self.rule_list.setCurrentItem(item)
+        if self._filter_anchor is None and item.checkState() == QtCore.Qt.Checked:
+            self._filter_anchor = "rules"
+        self._apply_cascading_filter()
+
+    def _on_target_check_changed(self, item: QtWidgets.QListWidgetItem):
+        if self._syncing:
+            return
+        if self._filter_anchor is None and item.checkState() == QtCore.Qt.Checked:
+            self._filter_anchor = "targets"
+        self._apply_cascading_filter()
+
+    def _set_item_enabled(self, item: QtWidgets.QListWidgetItem, enabled: bool):
+        flags = item.flags()
+        if enabled:
+            item.setFlags(flags | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
+            item.setForeground(QtGui.QBrush(QtGui.QColor("#0F172A")))
+        else:
+            if item.checkState() == QtCore.Qt.Checked:
+                item.setCheckState(QtCore.Qt.Unchecked)
+            item.setFlags((flags & ~QtCore.Qt.ItemIsEnabled) | QtCore.Qt.ItemIsUserCheckable)
+            item.setForeground(QtGui.QBrush(QtGui.QColor("#94A3B8")))
+
+    def _apply_cascading_filter(self):
+        self._syncing = True
+        try:
+            checked_rules = self._checked_rules()
+            checked_targets = self._checked_targets()
+
+            # Reset or switch anchor if the anchor side was completely cleared
+            if self._filter_anchor == "rules" and not checked_rules:
+                self._filter_anchor = "targets" if checked_targets else None
+            elif self._filter_anchor == "targets" and not checked_targets:
+                self._filter_anchor = "rules" if checked_rules else None
+
+            if self._filter_anchor == "rules":
+                # Keep all rules enabled so user can combine e.g. Line + Point rules freely
+                for i in range(self.rule_list.count()):
+                    self._set_item_enabled(self.rule_list.item(i), True)
+
+                # Filter Target Layers to union of allowed target geometries
+                allowed_cats: Set[str] = set()
+                for m in checked_rules:
+                    allowed_cats.update(m.target_categories)
+
+                for i in range(self.target_list.count()):
+                    it = self.target_list.item(i)
+                    _, cat, _ = it.data(QtCore.Qt.UserRole)
+                    compatible = (cat in allowed_cats) or (cat == "UNKNOWN")
+                    self._set_item_enabled(it, compatible)
+
+            elif self._filter_anchor == "targets":
+                # Keep all target layers enabled so user can combine e.g. Line + Point layers freely
+                for i in range(self.target_list.count()):
+                    self._set_item_enabled(self.target_list.item(i), True)
+
+                # Filter Rules to those compatible with at least one checked target geometry
+                selected_cats: Set[str] = {cat for _, cat, _ in checked_targets}
+                for i in range(self.rule_list.count()):
+                    it = self.rule_list.item(i)
+                    meta: RuleMetadata = it.data(QtCore.Qt.UserRole)
+                    compatible = any(self._is_pair_compatible(meta, c) for c in selected_cats)
+                    self._set_item_enabled(it, compatible)
+
+            else:
+                # No selection yet: everything enabled
+                for i in range(self.rule_list.count()):
+                    self._set_item_enabled(self.rule_list.item(i), True)
+                for i in range(self.target_list.count()):
+                    self._set_item_enabled(self.target_list.item(i), True)
+        finally:
+            self._syncing = False
+
+        self._apply_search_filters()
+        self._refresh_reference_combo()
+        cur_item = self.rule_list.currentItem()
+        if cur_item is not None and cur_item.data(QtCore.Qt.UserRole) is not None:
+            self._rebuild_params_ui(cur_item.data(QtCore.Qt.UserRole))
+        self._update_summary()
+
+    def _apply_search_filters(self):
+        rq = self.rule_search.text().strip().lower()
+        for i in range(self.rule_list.count()):
+            it = self.rule_list.item(i)
+            meta: RuleMetadata = it.data(QtCore.Qt.UserRole)
+            txt = f"{meta.display_name} {meta.code} {meta.category} {meta.description}".lower()
+            it.setHidden(bool(rq) and rq not in txt)
+
+        tq = self.target_search.text().strip().lower()
+        for i in range(self.target_list.count()):
+            it = self.target_list.item(i)
+            it.setHidden(bool(tq) and tq not in it.text().lower())
+
+    def _check_all_compatible_rules(self):
+        self._syncing = True
+        try:
+            if self._filter_anchor is None:
+                self._filter_anchor = "rules"
+            for i in range(self.rule_list.count()):
+                it = self.rule_list.item(i)
+                if not it.isHidden() and (it.flags() & QtCore.Qt.ItemIsEnabled):
+                    it.setCheckState(QtCore.Qt.Checked)
+        finally:
+            self._syncing = False
+        self._apply_cascading_filter()
+
+    def _clear_checked_rules(self):
+        self._syncing = True
+        try:
+            for i in range(self.rule_list.count()):
+                self.rule_list.item(i).setCheckState(QtCore.Qt.Unchecked)
+        finally:
+            self._syncing = False
+        self._apply_cascading_filter()
+
+    def _check_all_compatible_targets(self):
+        self._syncing = True
+        try:
+            if self._filter_anchor is None:
+                self._filter_anchor = "targets"
+            for i in range(self.target_list.count()):
+                it = self.target_list.item(i)
+                if not it.isHidden() and (it.flags() & QtCore.Qt.ItemIsEnabled):
+                    it.setCheckState(QtCore.Qt.Checked)
+        finally:
+            self._syncing = False
+        self._apply_cascading_filter()
+
+    def _clear_checked_targets(self):
+        self._syncing = True
+        try:
+            for i in range(self.target_list.count()):
+                self.target_list.item(i).setCheckState(QtCore.Qt.Unchecked)
+        finally:
+            self._syncing = False
+        self._apply_cascading_filter()
+
+    # ==========================================================================
+    # Reference Layer & Auto-Pairing Summary
+    # ==========================================================================
+
+    def _refresh_reference_combo(self):
+        prev_ref = self.ref_combo.currentData()
+        checked_rules = self._checked_rules()
+        needed_ref_cats: Set[str] = set()
+        for m in checked_rules:
+            if m.ref_categories:
+                needed_ref_cats.update(m.ref_categories)
+
+        self.ref_combo.blockSignals(True)
+        self.ref_combo.clear()
+        if needed_ref_cats:
             eligible_b = [
                 (name, info)
-                for name, info in sorted(self.layers_metadata.items())
-                if info.get("category") != "TABLE"
-                and (info.get("category") in meta.ref_categories or info.get("category") == "UNKNOWN")
+                for name, info in self.layers_metadata.items()
+                if str(info.get("category", "UNKNOWN")).upper() in needed_ref_cats
+                or str(info.get("category", "UNKNOWN")).upper() == "UNKNOWN"
             ]
             if eligible_b:
                 for name, info in eligible_b:
                     self.ref_combo.addItem(f"{name}  [{info.get('geom_type', '')}]", name)
                 self.ref_combo.setEnabled(True)
+                idx = self.ref_combo.findData(prev_ref)
+                if idx >= 0:
+                    self.ref_combo.setCurrentIndex(idx)
             else:
-                self.ref_combo.addItem("(No compatible reference layer available)", None)
+                self.ref_combo.addItem(f"(No compatible reference layer: {', '.join(sorted(needed_ref_cats))})", None)
                 self.ref_combo.setEnabled(False)
-                has_valid_ref = False
         else:
-            self.ref_combo.addItem("(Not used — Intra-Layer)", None)
+            self.ref_combo.addItem("(Not used — Intra-Layer rules only)", None)
             self.ref_combo.setEnabled(False)
+        self.ref_combo.blockSignals(False)
 
-        if not eligible_a:
-            self.warn_lbl.setText(f"No layers matching required type: {', '.join(meta.target_categories)}")
-            self.warn_lbl.setVisible(True)
+    def _compute_compatible_pairs(self) -> List[Tuple[RuleMetadata, str, str, Optional[str]]]:
+        """
+        Automatically pairs each checked rule with every checked target layer whose
+        geometry category matches meta.target_categories (and valid ref layer for inter-layer rules).
+        """
+        checked_rules = self._checked_rules()
+        checked_targets = self._checked_targets()
+        ref_layer = self.ref_combo.currentData() if self.ref_combo.isEnabled() else None
+        ref_cat = (
+            str(self.layers_metadata.get(ref_layer, {}).get("category", "UNKNOWN")).upper()
+            if ref_layer
+            else None
+        )
+
+        pairs: List[Tuple[RuleMetadata, str, str, Optional[str]]] = []
+        for meta in checked_rules:
+            for target_name, target_cat, target_geom in checked_targets:
+                if not self._is_pair_compatible(meta, target_cat):
+                    continue
+                if meta.ref_categories:
+                    if not ref_layer or ref_layer == target_name:
+                        continue
+                    if ref_cat not in meta.ref_categories and ref_cat != "UNKNOWN":
+                        continue
+                    pairs.append((meta, target_name, target_geom, ref_layer))
+                else:
+                    pairs.append((meta, target_name, target_geom, None))
+        return pairs
+
+    def _update_summary(self):
+        checked_rules = self._checked_rules()
+        checked_targets = self._checked_targets()
+        pairs = self._compute_compatible_pairs()
+
+        if not checked_rules and not checked_targets:
+            self.summary_lbl.setText("Select one or more Topology Rules and Target Layers to build compatible pairs.")
+            self.summary_lbl.setStyleSheet(
+                "background-color: #F8FAFC; color: #475569; border: 1px solid #CBD5E1; "
+                "border-radius: 5px; padding: 6px 10px; font-size: 8.5pt;"
+            )
+            self.ok_btn.setText("Add Rule(s)")
             self.ok_btn.setEnabled(False)
-        elif meta.ref_categories and not has_valid_ref:
-            self.warn_lbl.setText(f"No reference layers matching: {', '.join(meta.ref_categories)}")
-            self.warn_lbl.setVisible(True)
+            return
+
+        if not pairs:
+            if not checked_rules:
+                msg = f"{len(checked_targets)} target layer(s) selected — now check one or more compatible rules."
+            elif not checked_targets:
+                msg = f"{len(checked_rules)} rule(s) selected — now check one or more compatible target layers."
+            else:
+                msg = "No valid rule-layer pairs (check Reference Layer B or geometry compatibility)."
+            self.summary_lbl.setText(msg)
+            self.summary_lbl.setStyleSheet(
+                "background-color: #FEF3C7; color: #92400E; border: 1px solid #FDE68A; "
+                "border-radius: 5px; padding: 6px 10px; font-size: 8.5pt; font-weight: bold;"
+            )
+            self.ok_btn.setText("Add Rule(s)")
             self.ok_btn.setEnabled(False)
-        else:
-            self.warn_lbl.setVisible(False)
-            self.ok_btn.setEnabled(True)
+            return
+
+        self.summary_lbl.setText(
+            f"Ready: {len(pairs)} compatible rule pair(s) will be added "
+            f"({len(checked_rules)} rule(s) × {len(checked_targets)} target layer(s), auto-matched by geometry)."
+        )
+        self.summary_lbl.setStyleSheet(
+            "background-color: #ECFDF5; color: #065F46; border: 1px solid #A7F3D0; "
+            "border-radius: 5px; padding: 6px 10px; font-size: 8.5pt; font-weight: bold;"
+        )
+        self.ok_btn.setText(f"Add {len(pairs)} Rule(s)")
+        self.ok_btn.setEnabled(True)
+
+    # ==========================================================================
+    # Accept & Rule Generation
+    # ==========================================================================
 
     def accept(self):
-        target = self.target_combo.currentData()
-        meta = self.rule_combo.currentData()
-        if not target:
-            QtWidgets.QMessageBox.warning(self, "Warning", "Please select a valid target layer.")
+        if not self._compute_compatible_pairs():
+            QtWidgets.QMessageBox.warning(
+                self, "Warning", "Please select at least one compatible Topology Rule and Target Layer."
+            )
             return
-        if meta and meta.ref_categories:
-            ref = self.ref_combo.currentData()
-            if not ref:
-                QtWidgets.QMessageBox.warning(self, "Warning", "Please select a valid reference layer.")
-                return
-            if ref == target:
-                QtWidgets.QMessageBox.warning(self, "Warning", "Target and reference layers must be different.")
-                return
         super().accept()
 
-    def get_rule(self, rule_id: str) -> TopologyRule:
-        meta = self.rule_combo.currentData()
-        target = self.target_combo.currentData()
-        ref = self.ref_combo.currentData() if self.ref_combo.isEnabled() else None
-        geom_type = self.layers_metadata.get(target, {}).get("geom_type", "Unknown")
-        return TopologyRule(
-            rule_id=rule_id,
-            rule_type=meta.code,
-            target_layer=target,
-            reference_layer=ref,
-            target_geom_type=geom_type,
-            tolerance=self.tol_spin.value(),
-            severity=self.severity_combo.currentText(),
-            enabled=True,
-        )
+    def get_rules(self, start_index: int = 1) -> List[TopologyRule]:
+        """Return all auto-matched TopologyRule instances."""
+        pairs = self._compute_compatible_pairs()
+        use_def_tol = self.use_default_tol_cb.isChecked()
+        custom_tol = self.tol_spin.value()
+        sev_choice = self.severity_combo.currentText()
+
+        rules: List[TopologyRule] = []
+        for offset, (meta, target_name, target_geom, ref_layer) in enumerate(pairs):
+            tol = meta.default_tolerance if use_def_tol else custom_tol
+            sev = meta.default_severity if sev_choice == "Rule Default" else sev_choice
+            rule_params = dict(self._rule_params.get(meta.code, {}))
+            rules.append(
+                TopologyRule(
+                    rule_id=f"R_{start_index + offset:03d}",
+                    rule_type=meta.code,
+                    target_layer=target_name,
+                    reference_layer=ref_layer,
+                    target_geom_type=target_geom,
+                    tolerance=tol,
+                    severity=sev,
+                    enabled=True,
+                    params=rule_params,
+                )
+            )
+        return rules
+
+    def get_rule(self, rule_id: str) -> Optional[TopologyRule]:
+        """Backward-compatible single-rule accessor."""
+        rules = self.get_rules(start_index=1)
+        if not rules:
+            return None
+        rules[0].rule_id = rule_id
+        return rules[0]

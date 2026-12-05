@@ -1,0 +1,34 @@
+# Changelog — TopoAudit QGIS Plugin
+
+All notable changes to **TopoAudit** are documented in this file.
+
+## [2.0.0] — 2026-12-05
+
+### Added
+- **Multi-Format Spatial Data Audit (Tab 1)**:
+  - Supports **Active QGIS Project** layers (PostGIS, GPKG, GDB, SHP, GeoJSON, WFS, Memory), **Single File / FileGDB**, and **Batch Folder** recursive scan (with `.gdb` directory pruning).
+  - Audits Feature Dataset (GDB), Geometry Type & Dimension (2D/3D ZM), SRID/CRS, Feature Count, Primary Key, GlobalID, and full attribute schema (`FieldDetailDialog`).
+  - One-click **Load to Map** button and right-click context menu on audited layers.
+  - Export audit reports to **Excel (`.xlsx`)** and **CSV (`.csv`)**.
+- **15 PyQGIS Native Topology Rules (Tab 2)**:
+  - **General**: `OGC_VALIDITY`, `MUST_BE_SINGLE_PART`, `DUPLICATE_VERTICES`.
+  - **Polygon**: `MUST_NOT_OVERLAP`, `POLYGON_GAPS`.
+  - **Line**: `MUST_NOT_HAVE_DANGLES`, `LINE_MUST_NOT_HAVE_PSEUDO_NODES`, `LINE_MUST_NOT_INTERSECT`, `LINE_MUST_NOT_OVERLAP`, `MUST_NOT_SELF_INTERSECT`, `LINE_MUST_NOT_SELF_OVERLAP`.
+  - **Point**: `POINT_DUPLICATES`.
+  - **Inter-Layer**: `INTER_POINT_IN_POLYGON`, `INTER_LINE_CROSSES_POLY_BOUNDARY`, `INTER_BOUNDARY_COVERED_BY_LINE`.
+- **Enhanced Add Topology Rule(s) Builder**:
+  - Crisp `QPainter` vector illustrations and vendor-neutral descriptions with real-world GIS examples for all 15 rules.
+  - Multi-select Rules and multi-select Target Layers with **bidirectional cascading geometry filtering** and automatic geometry-compatible pairing.
+  - Dynamic **Advanced Parameters** (`search_radius`, `max_overshoot`, `attribute_fields` multi-select dropdown from Tab 1 Audit, `ignore_closed_loops`, `max_gap_area`, `include_outer_boundary`, `min_overlap_area`, `min_overlap_length`, `include_touch_interior`, `z_level_field`, `same_attribute_field`, `strict_interior`).
+- **Interactive Right-Click Repair (Undo-Safe)**:
+  - 16 user-reviewed repair actions executed inside QGIS's native Edit Buffer (`beginEditCommand` / `endEditCommand`) without auto-commit (`Ctrl+Z` Undo supported).
+  - Live Map Canvas **hover-highlight** distinguishing `FID A` (cyan) and `FID B` (orange) with actual FID numbers and attribute name hints.
+  - Automatic sibling-row status propagation (`OPEN` / `FIXED` / `EXCEPTION`), automatic Map Canvas preview refresh, and live progress bar + `Stop` support for batch repairs.
+- **High-Performance Engine & Structured Logging**:
+  - C++ fast-paths (`removeDuplicateNodes`, `numGeometries`, `setSubsetOfAttributes`), **Multi-Threading** (`ThreadPoolExecutor` up to 16 workers), and **Adaptive Subdivide** (`>1,024` vertices → `≤512`-vertex tiles) validated on **1,578,279 polygons** (`MUST_NOT_OVERLAP` completed in **414.07 s**, ~3,812 polygons/s).
+  - Automatic on-the-fly metric UTM transformation for both standard geographic CRS and custom compound geographic CRS (e.g. `GCS_SRGI2013` / `EPSG:9469`), preserving original CRS in all outputs.
+  - Dual-channel rotating logger (`QgsMessageLog` tab `TopoAudit` + `<profile>/topoaudit_logs/topoaudit.log`, 2 MB × 5 backups) with one-click **`Log`** button.
+- **UX & Reporting**:
+  - Dual-monitor **Pop Out / Dock** & **Maximize / Restore** window controls, compact dockable layout (`minWidth=260px`), vertical `QSplitter`, and smooth pixel-level horizontal scrolling on all tables.
+  - **5-Way Cascading Error Filters** (`Layers`, `Rules`, `Severity`, `Geom`, `Status`) + `Reset` + **`Filtered`** export checkbox.
+  - CRS-preserving 3-layer GeoPackage export (`Error_Point`, `Error_Line`, `Error_Polygon`), CSV export with `Status`, and Excel report with per-`(Layer, Rule)` summary and execution timings.

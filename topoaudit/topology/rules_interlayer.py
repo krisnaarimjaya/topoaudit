@@ -21,6 +21,7 @@ from ..core.crs_utils import build_layer_to_crs_transform, build_metric_context
 from ..core.models import TopologyError, TopologyRule
 from .base_rule import (
     BaseTopologyRule,
+    ParamSpec,
     RuleMetadata,
     drop_zm,
     explode_geometry,
@@ -39,7 +40,19 @@ class PointInPolygonRule(BaseTopologyRule):
         ref_categories=("POLYGON",),
         default_tolerance=0.001,
         default_severity="CRITICAL",
-        description="Detects points that fall outside all reference polygons (auto-harmonizes CRS and uses R-tree indexing).",
+        description=(
+            "Detects points that fall outside all reference polygons (auto-harmonizes CRS). "
+            "Example: checking that every building or address point lies inside a valid administrative or parcel boundary."
+        ),
+        param_specs=(
+            ParamSpec(
+                key="strict_interior",
+                label="Strict Interior (Exclude Boundary)",
+                param_type="bool",
+                default=False,
+                tooltip="When checked, points lying exactly on the polygon boundary are also flagged as errors.",
+            ),
+        ),
     )
 
     def validate(
@@ -134,7 +147,10 @@ class LineCrossesPolygonBoundaryRule(BaseTopologyRule):
         ref_categories=("POLYGON",),
         default_tolerance=0.001,
         default_severity="WARNING",
-        description="Detects lines that cross the boundary of reference polygons.",
+        description=(
+            "Detects lines that cross the outer boundary of reference polygons. "
+            "Example: ensuring internal utility or drainage lines do not cross restricted zone boundaries."
+        ),
     )
 
     def validate(
@@ -235,7 +251,10 @@ class BoundaryCoveredByLineRule(BaseTopologyRule):
         ref_categories=("LINE",),
         default_tolerance=0.001,
         default_severity="WARNING",
-        description="Detects polygon boundary segments not covered by reference line features (within tolerance).",
+        description=(
+            "Detects polygon boundary segments not covered by any reference line within tolerance. "
+            "Example: verifying that administrative polygon borders align completely with the official boundary line layer."
+        ),
     )
 
     def validate(

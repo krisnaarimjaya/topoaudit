@@ -41,15 +41,28 @@ Dokumen ini menyimpan konteks pengembangan lengkap **TopoAudit** agar percakapan
 - `scripts/build_zip.py`: membangun `dist/topoaudit-2.0.0.zip` siap *Install from ZIP* di QGIS.
 - Seluruh 7 uji integrasi di `tests/test_phase2_integration.py` **PASS**.
 
----
+### Fase 3 — Selesai (Pemolesan UX, Parameter Lanjutan, Interactive Repair, & Performa Skala Provinsi)
+- **UX Dual-Monitor, Docking Kompak & Tabel**:
+  - Tombol `Pop Out` / `Dock` + `Maximize` (native Windows `Qt.Window` dengan Minimize/Maximize/Close untuk layar kedua), lebar dock kompak (`minWidth=260px`, grid filter 2×3), `QSplitter` vertikal antara Rule Matrix & Error Table, serta horizontal scroll mulus (`ScrollPerPixel`) di semua tabel.
+  - **5-Way Cascading Error Filter** (`All Layers`, `All Rules`, `All Severity`, `All Geom`, `All Status` + `Reset`) dengan jumlah error real-time.
+  - Tombol **`Load to Map`** (+ klik kanan) di Tab 1 Data Audit, checkbox **`Filtered`** (*export filtered errors only*) untuk GPKG/Excel/CSV, serta sheet **Summary** Excel berisi breakdown per `(Layer, Rule)` + durasi eksekusi + kolom `Status`.
+- **Add Topology Rule(s) & Parameter Lanjutan** (`ui/dialogs.py`, `ui/rule_illustrations.py`):
+  - Ilustrasi vektor `QPainter` untuk seluruh 15 aturan topologi + deskripsi berbahasa Inggris bebas merek pihak ketiga lengkap dengan contoh kasus.
+  - Multi-select Rules & Target Layers dengan **cascading filter 2 arah** + auto-pairing geometri.
+  - Parameter lanjutan dinamis (`ParamSpec`): `search_radius` & `max_overshoot` (Dangles), `attribute_fields` via **multi-select dropdown hasil Audit Tab 1** & `ignore_closed_loops` (Pseudo Nodes), `max_gap_area` & `include_outer_boundary` (Polygon Gaps), `min_overlap_area` / `min_overlap_length`, `include_touch_interior` & `z_level_field` (Line Intersect), `same_attribute_field` (Point Duplicates), dan `strict_interior` (Point in Polygon).
+- **Perbaikan Interaktif Klik Kanan (*User-Reviewed Interactive Repair*)** (`topology/fixer.py`):
+  - 16 aksi perbaikan aman di dalam **Edit Buffer QGIS** (`beginEditCommand`/`endEditCommand` — mendukung `Ctrl+Z` Undo tanpa auto-commit) mencakup `makeValid`, `removeDuplicateNodes` metrik eksak, `Explode Multipart`, `Snap Undershoot` (CRS metrik), `Trim Overshoot Tail`, `Merge Pseudo Nodes` (Keep FID A/B), `Subtract Overlap A/B`, `Create Gap Polygon`, `Split Crossing Lines`, dan `Delete Duplicate Point`.
+  - **Live hover-highlight** FID A (biru cyan) & FID B (oranye) di Map Canvas saat mengarahkan kursor di menu klik kanan, propagasi status `FIXED` ke baris saudara, auto-refresh preview Map Canvas, dan progress bar + `Stop` untuk batch repair.
+- **Performa Skala Provinsi & Structured Logging** (`core/logger.py`, `base_rule.py`, `rules_ogc.py`, `rules_polygon.py`, `rules_line.py`):
+  - **C++ fast-path** (`removeDuplicateNodes`, `numGeometries()`, `setSubsetOfAttributes`), **Multi-Threading** (`run_parallel_chunks` hingga 16 worker thread), dan **Adaptive Subdivide** (`>1.024` simpul → petak `≤512` simpul) + perbaikan stabilitas `MultiLineStringZM`/`NaN` dan CRS geografis kustom (`GCS_SRGI2013` / `EPSG:9469`).
+  - **Benchmark Skala Besar (Data Produksi)**: `PenutupLahan` 1:5.000 seluruh Sulawesi (**1.578.279 poligon**, `EPSG:9469`) → `MUST_NOT_OVERLAP` tuntas dalam **414,07 detik (6 menit 54 detik, ~3.812 poligon/detik)** menemukan 17 overlap tanpa crash.
+  - **Dual-Channel Rotating Logger** (`QgsMessageLog` tab `TopoAudit` + `<profile>/topoaudit_logs/topoaudit.log`, 2 MB × 5 arsip) + tombol 1-klik **`Log`** di header.
+- Seluruh 4 suite uji otomatis (`test_phase2_integration.py`, `test_add_rule_dialog.py`, `test_reviewer_params.py`, `test_topology_fixer.py`) **PASS**.
 
-## 4. Rencana Selanjutnya (Fase 3 & 4)
-1. **Uji Coba Nyata di QGIS Desktop**:
-   - Instal `dist/topoaudit-2.0.0.zip` via QGIS Plugin Manager, uji UI DockWidget, Map Canvas preview, Zoom & Flash, dan kumpulkan *feedback* UX langsung dari pengguna.
-2. **Pemolesan UX & Fitur Fase 3**:
-   - Perbaikan UI/UX berdasarkan hasil uji coba di QGIS Desktop.
-   - Opsi parameter aturan lanjutan di `AddRuleDialog` (mis. `include_touch_interior`, `include_outer_boundary`).
-   - Tambahan tombol *Load Layer to Map* dari Tab 1 Audit, ringkasan error per aturan di sheet Summary Excel, serta opsi *export filtered errors only*.
-   - Menuntaskan 2 selisih kecil pada `TRANSPORTASI_LN` jika diperlukan.
-3. **Fase 4 — Rilis & Dokumentasi**:
-   - Pengujian lintas versi QGIS (3.28–3.44 LTR), pengujian dataset besar, dokumentasi bilingual (ID/EN), dan penyiapan rilis `v2.0.0`.
+### Fase 4 — Selesai (Rilis `v2.0.0` & Dokumentasi)
+- **Verifikasi Lintas Versi & Integritas Paket**:
+  - Seluruh 4 suite uji otomatis (26/26 assertions) **PASS** pada QGIS 3.44.12 LTR; seluruh PyQGIS API terverifikasi kompatibel dengan `qgisMinimumVersion=3.22` hingga `3.44 LTR`.
+  - Paket rilis final `dist/topoaudit-2.0.0.zip` (28 file bersih, bebas `__pycache__`/`.pyc`/file uji, bebas penyebutan merek pihak ketiga, `experimental=False`).
+- **Dokumentasi Bilingual & Changelog**:
+  - `README.md` bilingual lengkap (English + Bahasa Indonesia) berisi panduan instalasi, alur kerja *quick-start*, tabel 15 aturan + parameter lanjutan, panduan *Interactive Repair*, serta instruksi pengujian otomatis.
+  - `CHANGELOG.md` dan `topoaudit/metadata.txt` siap rilis **`v2.0.0`**.

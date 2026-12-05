@@ -11,6 +11,7 @@ from qgis.core import (
     QgsGeometry,
     QgsProject,
     QgsRectangle,
+    QgsUnitTypes,
     QgsVectorLayer,
 )
 
@@ -46,8 +47,18 @@ class MetricTransformContext:
         return ""
 
     def forward(self, geom: QgsGeometry) -> QgsGeometry:
-        """Return a clone of geom in metric CRS."""
-        g = QgsGeometry(geom)
+        """Return a safe 2D clone of geom in metric CRS (strips Z/M before PROJ transform)."""
+        if not geom or geom.isNull() or geom.isEmpty():
+            return QgsGeometry()
+        const_g = geom.constGet()
+        if const_g is None:
+            return QgsGeometry()
+        clone = const_g.clone()
+        if clone is None:
+            return QgsGeometry()
+        clone.dropZValue()
+        clone.dropMValue()
+        g = QgsGeometry(clone)
         if self.to_metric is not None and not g.isEmpty():
             g.transform(self.to_metric)
         return g
@@ -82,7 +93,9 @@ def build_metric_context(layer: QgsVectorLayer) -> MetricTransformContext:
     if not src_crs or not src_crs.isValid():
         return MetricTransformContext(src_crs, src_crs, None, None)
 
-    if not src_crs.isGeographic():
+    # Handle both standard geographic CRS and custom/compound ESRI geographic CRS (e.g. GCS_SRGI2013)
+    is_geo = src_crs.isGeographic() or src_crs.mapUnits() == QgsUnitTypes.DistanceDegrees
+    if not is_geo:
         return MetricTransformContext(src_crs, src_crs, None, None)
 
     utm_epsg = get_utm_epsg_from_extent(layer.extent())
@@ -91,6 +104,11 @@ def build_metric_context(layer: QgsVectorLayer) -> MetricTransformContext:
 
     to_metric = QgsCoordinateTransform(src_crs, metric_crs, ctx)
     to_original = QgsCoordinateTransform(metric_crs, src_crs, ctx)
+    if not to_metric.isValid():
+        # Safe fallback for custom compound GCS without direct PROJ datum shift
+        fallback_geo = QgsCoordinateReferenceSystem("EPSG:4326")
+        to_metric = QgsCoordinateTransform(fallback_geo, metric_crs, ctx)
+        to_original = QgsCoordinateTransform(metric_crs, fallback_geo, ctx)
     return MetricTransformContext(src_crs, metric_crs, to_metric, to_original)
 
 

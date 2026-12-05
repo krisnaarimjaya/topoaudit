@@ -4,8 +4,11 @@ Base class, metadata schema, and geometry helper utilities for TopoAudit rules.
 """
 
 from abc import ABC, abstractmethod
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import os
+import threading
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from qgis.core import (
     QgsGeometry,
@@ -15,6 +18,22 @@ from qgis.core import (
 
 from ..core.crs_utils import MetricTransformContext
 from ..core.models import TopologyError, TopologyRule
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    """Declarative parameter definition for dynamic UI generation in AddRuleDialog."""
+    key: str
+    label: str
+    param_type: str  # "float", "bool", "str"
+    default: Any
+    unit: str = ""
+    min_val: float = 0.0
+    max_val: float = 1e9
+    decimals: int = 3
+    step: float = 0.5
+    placeholder: str = ""
+    tooltip: str = ""
 
 
 @dataclass(frozen=True)
@@ -30,6 +49,7 @@ class RuleMetadata:
     description: str = ""
     aliases: Tuple[str, ...] = ()
     auto_generate: bool = False        # Included when auto-generating rules from metadata
+    param_specs: Tuple[ParamSpec, ...] = ()
 
 
 class BaseTopologyRule(ABC):
@@ -109,11 +129,94 @@ def explode_geometry(geom: QgsGeometry, target_geom_type: Optional[int] = None) 
 
 
 def drop_zm(geom: QgsGeometry) -> QgsGeometry:
-    """Return a 2D clone of geom (drops Z and M values for clean 2D topological ops)."""
-    g = QgsGeometry(geom)
-    g.get().dropZValue()
-    g.get().dropMValue()
-    return g
+    """Return a safe 2D clone of geom (drops Z and M without mutating shared C++ state)."""
+    if not geom or geom.isNull() or geom.isEmpty():
+        return QgsGeometry()
+    const_g = geom.constGet()
+    if const_g is None:
+        return QgsGeometry()
+    clone = const_g.clone()
+    if clone is None:
+        return QgsGeometry()
+    clone.dropZValue()
+    clone.dropMValue()
+    return QgsGeometry(clone)
+
+
+def run_parallel_chunks(
+    items: Sequence[Any],
+    worker_fn: Callable[[Sequence[Any], threading.Event], List[Any]],
+    is_cancelled: Callable[[], bool],
+    on_chunk_done: Optional[Callable[[int, int, List[Any]], None]] = None,
+    min_parallel_items: int = 400,
+    max_workers: Optional[int] = None,
+) -> List[Any]:
+    """
+    Execute read-only GEOS/spatial-index work across a ThreadPoolExecutor while keeping
+    Qt UI event pumping (is_cancelled) and result aggregation strictly on the caller thread.
+    """
+    total = len(items)
+    if total == 0:
+        return []
+
+    stop_event = threading.Event()
+
+    # Fast single-thread path for small datasets (avoids pool startup overhead)
+    if total < min_parallel_items:
+        results = worker_fn(items, stop_event)
+        if on_chunk_done:
+            on_chunk_done(total, total, results)
+        return results
+
+    workers = max_workers or min(16, max(2, (os.cpu_count() or 4) - 2))
+    # Aim for ~4-8 chunks per worker for smooth progress updates and good load balancing
+    chunk_size = max(100, min(2000, total // max(1, workers * 6)))
+    chunks = [items[i : i + chunk_size] for i in range(0, total, chunk_size)]
+
+    all_results: List[Any] = []
+    done_items = 0
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        pending = {}
+        chunk_iter = iter(chunks)
+
+        # Keep bounded in-flight futures (2 * workers) so memory stays flat & Stop is instant
+        def _submit_next():
+            try:
+                ch = next(chunk_iter)
+                fut = executor.submit(worker_fn, ch, stop_event)
+                pending[fut] = len(ch)
+                return True
+            except StopIteration:
+                return False
+
+        for _ in range(workers * 2):
+            if not _submit_next():
+                break
+
+        while pending:
+            if is_cancelled():
+                stop_event.set()
+                for fut in pending:
+                    fut.cancel()
+                break
+
+            done_set, _ = wait(list(pending.keys()), timeout=0.15, return_when=FIRST_COMPLETED)
+            for fut in done_set:
+                ch_len = pending.pop(fut)
+                done_items += ch_len
+                try:
+                    res = fut.result()
+                except Exception:
+                    res = []
+                if res:
+                    all_results.extend(res)
+                if on_chunk_done:
+                    on_chunk_done(done_items, total, res)
+                if not stop_event.is_set():
+                    _submit_next()
+
+    return all_results
 
 
 def make_error(

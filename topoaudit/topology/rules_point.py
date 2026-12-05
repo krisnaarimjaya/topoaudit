@@ -17,7 +17,7 @@ from qgis.core import (
 
 from ..core.crs_utils import build_metric_context
 from ..core.models import TopologyError, TopologyRule
-from .base_rule import BaseTopologyRule, RuleMetadata, drop_zm, make_error
+from .base_rule import BaseTopologyRule, ParamSpec, RuleMetadata, drop_zm, make_error
 from .registry import RuleRegistry
 
 
@@ -30,9 +30,22 @@ class PointDuplicatesRule(BaseTopologyRule):
         target_categories=("POINT",),
         default_tolerance=0.001,
         default_severity="WARNING",
-        description="Detects coincident/duplicate point pairs within spatial tolerance using R-tree indexing (matches ArcGIS Pro Must Be Disjoint).",
+        description=(
+            "Detects duplicate or coincident points within the specified tolerance. "
+            "Example: two identical place-name (toponym) or utility-pole points placed at the exact same location."
+        ),
         aliases=("MUST_BE_DISJOINT",),
         auto_generate=True,
+        param_specs=(
+            ParamSpec(
+                key="same_attribute_field",
+                label="Same Attribute Field Only",
+                param_type="field_single",
+                default="",
+                placeholder="(None)",
+                tooltip="Optional field name. If set, nearby points are only flagged as duplicates when they share the same attribute value in this field.",
+            ),
+        ),
     )
 
     def validate(
@@ -50,7 +63,15 @@ class PointDuplicatesRule(BaseTopologyRule):
         tol = max(1e-6, float(rule.tolerance))
         tol_sq = tol * tol
 
-        pts: Dict[int, Tuple[float, float, QgsGeometry]] = {}
+        raw_field = str(rule.params.get("same_attribute_field", "")).strip().lower()
+        attr_field_name: Optional[str] = None
+        if raw_field:
+            for f in layer_a.fields():
+                if f.name().lower() == raw_field:
+                    attr_field_name = f.name()
+                    break
+
+        pts: Dict[int, Tuple[float, float, QgsGeometry, object]] = {}
         index = QgsSpatialIndex()
 
         for feat in layer_a.getFeatures():
@@ -65,20 +86,23 @@ class PointDuplicatesRule(BaseTopologyRule):
             if g_metric.isEmpty():
                 continue
             pt = g_metric.asMultiPoint()[0] if g_metric.isMultipart() else g_metric.asPoint()
-            pts[fid] = (pt.x(), pt.y(), QgsGeometry(geom))
+            attr_val = feat[attr_field_name] if attr_field_name else None
+            pts[fid] = (pt.x(), pt.y(), QgsGeometry(geom), attr_val)
 
             idx_feat = QgsFeature(fid)
             idx_feat.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(pt.x(), pt.y())))
             index.addFeature(idx_feat)
 
-        for fid_a, (xa, ya, orig_a) in pts.items():
+        for fid_a, (xa, ya, orig_a, val_a) in pts.items():
             if is_cancelled():
                 break
             search_rect = QgsRectangle(xa - tol, ya - tol, xa + tol, ya + tol)
             for fid_b in index.intersects(search_rect):
                 if fid_b <= fid_a:
                     continue
-                xb, yb, _ = pts[fid_b]
+                xb, yb, _, val_b = pts[fid_b]
+                if attr_field_name and val_a != val_b:
+                    continue
                 dx = xa - xb
                 dy = ya - yb
                 if (dx * dx + dy * dy) <= tol_sq:

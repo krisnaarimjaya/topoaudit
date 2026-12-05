@@ -4,9 +4,10 @@ Exports AuditRecord and TopologyError lists to CSV (stdlib) and Excel (.xlsx via
 Zero dependency on pandas.
 """
 
+from collections import defaultdict
 import csv
 from datetime import datetime
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from ..core.models import AuditRecord, TopologyError
 
@@ -98,7 +99,7 @@ def export_audit_excel(records: List[AuditRecord], stats: Dict[str, int], file_p
 
 def export_topology_csv(errors: List[TopologyError], file_path: str) -> None:
     headers = [
-        "source_name", "layer_name", "rule_type", "severity",
+        "source_name", "layer_name", "rule_type", "severity", "status",
         "feature_id", "ref_feature_id", "ref_layer_name",
         "geom_type", "crs_auth_id", "coord_x", "coord_y", "description",
     ]
@@ -107,13 +108,13 @@ def export_topology_csv(errors: List[TopologyError], file_path: str) -> None:
         writer.writerow(headers)
         for e in errors:
             writer.writerow([
-                e.source_name, e.layer_name, e.rule_type, e.severity,
+                e.source_name, e.layer_name, e.rule_type, e.severity, e.status,
                 e.feature_id, e.ref_feature_id, e.ref_layer_name,
                 e.geom_type, e.crs_auth_id, e.coord_x, e.coord_y, e.description,
             ])
 
 
-def export_topology_excel(errors: List[TopologyError], stats: Dict[str, int], file_path: str) -> None:
+def export_topology_excel(errors: List[TopologyError], stats: Dict[str, Any], file_path: str) -> None:
     if not HAS_OPENPYXL:
         raise ImportError("openpyxl is not installed in this Python environment.")
 
@@ -123,13 +124,13 @@ def export_topology_excel(errors: List[TopologyError], stats: Dict[str, int], fi
     ws_err = wb.active
     ws_err.title = "Topology Errors"
     ws_err.append([
-        "Source Name", "Layer Name", "Rule Type", "Severity",
+        "Source Name", "Layer Name", "Rule Type", "Severity", "Status",
         "FID A", "FID B", "Reference Layer", "Error Geometry",
         "CRS", "Coord X", "Coord Y", "Description",
     ])
     for e in errors:
         ws_err.append([
-            e.source_name, e.layer_name, e.rule_type, e.severity,
+            e.source_name, e.layer_name, e.rule_type, e.severity, e.status,
             str(e.feature_id),
             str(e.ref_feature_id) if e.ref_feature_id is not None else "",
             e.ref_layer_name or "",
@@ -137,15 +138,79 @@ def export_topology_excel(errors: List[TopologyError], stats: Dict[str, int], fi
         ])
     _style_worksheet(ws_err)
 
-    # Sheet 2: Summary by Rule
+    # Sheet 2: Summary & Breakdown by Layer / Rule
     ws_sum = wb.create_sheet("Summary")
+    crit_cnt = sum(1 for e in errors if e.severity == "CRITICAL")
+    warn_cnt = sum(1 for e in errors if e.severity == "WARNING")
+    info_cnt = sum(1 for e in errors if e.severity == "INFO")
+    open_cnt = sum(1 for e in errors if e.status == "OPEN")
+    fixed_cnt = sum(1 for e in errors if e.status == "FIXED")
+    exc_cnt = sum(1 for e in errors if e.status == "EXCEPTION")
+
     ws_sum.append(["Metric", "Value"])
     ws_sum.append(["Validation Timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S")])
-    ws_sum.append(["Total Errors", stats.get("total_errors", len(errors))])
-    ws_sum.append(["Critical Errors", stats.get("critical_errors", 0)])
-    ws_sum.append(["Warning Errors", stats.get("warning_errors", 0)])
-    ws_sum.append(["Info Errors", stats.get("info_errors", 0)])
+    ws_sum.append(["Exported Errors", len(errors)])
+    ws_sum.append(["Critical Errors", crit_cnt])
+    ws_sum.append(["Warning Errors", warn_cnt])
+    ws_sum.append(["Info Errors", info_cnt])
+    ws_sum.append(["Status: OPEN", open_cnt])
+    ws_sum.append(["Status: FIXED", fixed_cnt])
+    ws_sum.append(["Status: EXCEPTION", exc_cnt])
+    if "duration_sec" in stats:
+        ws_sum.append(["Total Validation Duration (s)", stats.get("duration_sec", 0.0)])
     ws_sum.append(["Engine", "TopoAudit (PyQGIS Native)"])
+
+    # Breakdown table by (Layer Name, Rule Type)
+    ws_sum.append([])
+    sec_row = ws_sum.max_row + 1
+    ws_sum.append([
+        "Layer Name", "Rule Type", "Total", "Critical", "Warning", "Info", "Open", "Fixed", "Exception"
+    ])
+    sub_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    sub_font = Font(color="FFFFFF", bold=True)
+    for cell in ws_sum[sec_row]:
+        cell.fill = sub_fill
+        cell.font = sub_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    grouped: Dict[tuple, List[TopologyError]] = defaultdict(list)
+    for e in errors:
+        grouped[(e.layer_name, e.rule_type)].append(e)
+
+    for (lyr_name, r_type), bucket in sorted(grouped.items()):
+        ws_sum.append([
+            lyr_name,
+            r_type,
+            len(bucket),
+            sum(1 for e in bucket if e.severity == "CRITICAL"),
+            sum(1 for e in bucket if e.severity == "WARNING"),
+            sum(1 for e in bucket if e.severity == "INFO"),
+            sum(1 for e in bucket if e.status == "OPEN"),
+            sum(1 for e in bucket if e.status == "FIXED"),
+            sum(1 for e in bucket if e.status == "EXCEPTION"),
+        ])
+
+    # Optional Rule Execution Timings table (from runner stats)
+    timings = stats.get("rule_timings") or []
+    if timings:
+        ws_sum.append([])
+        t_row = ws_sum.max_row + 1
+        ws_sum.append(["Source", "Layer", "Rule", "Features", "Errors", "Duration (s)", "Status"])
+        for cell in ws_sum[t_row]:
+            cell.fill = sub_fill
+            cell.font = sub_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        for t in timings:
+            ws_sum.append([
+                t.get("source", ""),
+                t.get("layer", ""),
+                t.get("rule_type", ""),
+                t.get("features", 0),
+                t.get("errors", 0),
+                t.get("duration_sec", 0.0),
+                t.get("status", ""),
+            ])
+
     _style_worksheet(ws_sum)
 
     wb.save(file_path)

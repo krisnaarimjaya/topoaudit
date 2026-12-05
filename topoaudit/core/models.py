@@ -71,6 +71,7 @@ class TopologyError:
     coord_y: Optional[float] = None
     ref_feature_id: Optional[Any] = None
     ref_layer_name: Optional[str] = None
+    status: str = "OPEN"                    # OPEN, FIXED, EXCEPTION
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
