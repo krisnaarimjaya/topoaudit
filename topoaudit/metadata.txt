@@ -9,6 +9,7 @@ email=krisnaarimjaya@gmail.com
 about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, and active QGIS project layers) and high-performance topology quality control. Includes 15 topology rules with vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters (undershoot radius, overshoot threshold, attribute-aware pseudo nodes, sliver gap area, grade-separated crossings), Undo-safe right-click interactive repair with hover-highlight, multi-threaded adaptive-subdivide engine tested on 1.57M+ polygons, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
 tracker=https://github.com/krisnaarimjaya/topoaudit/issues
 repository=https://github.com/krisnaarimjaya/topoaudit
+homepage=https://github.com/krisnaarimjaya/topoaudit
 tags=topology,audit,qc,quality control,geodatabase,gdb,geopackage,validation,repair,vector
 category=Vector
 icon=icon.svg
