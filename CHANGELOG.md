@@ -2,6 +2,18 @@
 
 All notable changes to **TopoAudit** are documented in this file.
 
+## [2.0.1] — 2026-12-05
+
+### Security & Compatibility
+- **QGIS Plugin Repository Security Scan (100% Pass — 0 Critical, 0 Warnings, 0 Info)**:
+  - Replaced `xml.etree.ElementTree` XML parsing in `audit_engine.py` with safe regex + `html.unescape` extraction for FileGDB WKT CRS metadata.
+  - Replaced `assert` guard in `fixer.py` with an explicit runtime check.
+  - Replaced bare `except Exception: pass/continue` blocks with narrowed exception types and structured warning/error logging.
+- **Full Qt6 / QGIS 4 Compatibility**:
+  - Updated all 45 unscoped Qt/PyQGIS enums across 11 modules to Qt6-compliant scoped enums (`Qt.DockWidgetArea`, `Qgis.GeometryType`, `Qgis.MessageLevel`, `Qgis.LayerType`, `Qgis.DistanceUnit`, `Qgis.WkbType`, `QgsVectorFileWriter.ActionOnExistingFile`, `QgsVectorFileWriter.WriterError`, `QgsVectorDataProvider.Capability`, `QgsGeometry.ValidationMethod`).
+  - Migrated all `.exec_()` dialog/menu calls in `dock_widget.py` to `.exec()`.
+  - Enabled `supportsQt6=True` in `metadata.txt`.
+
 ## [2.0.0] — 2026-12-05
 
 ### Added
