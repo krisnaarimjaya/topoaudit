@@ -3,7 +3,7 @@ name=TopoAudit
 qgisMinimumVersion=3.22
 qgisMaximumVersion=3.99
 description=Multi-format Spatial Data Auditor, High-Performance Topology Validator & Interactive Repair Tool for QGIS.
-version=2.0.1
+version=2.0.2
 author=krisnaarimjaya
 email=krisnaarimjaya@gmail.com
 about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, and active QGIS project layers) and high-performance topology quality control. Includes 15 topology rules with vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters (undershoot radius, overshoot threshold, attribute-aware pseudo nodes, sliver gap area, grade-separated crossings), Undo-safe right-click interactive repair with hover-highlight, multi-threaded adaptive-subdivide engine tested on 1.57M+ polygons, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
@@ -17,7 +17,11 @@ experimental=False
 deprecated=False
 supportsQt6=True
 hasProcessingProvider=no
-changelog=2.0.1:
+changelog=2.0.2:
+  - Fixed PostGIS primary key duplicate error on Interactive Repair (Explode/Split/Create Gap) by dynamically detecting provider primary keys (e.g. smid, gid, ogc_fid) and UNIQUE constraints via QgsVectorLayerUtils.createFeature() with sequence/auto-increment fallback.
+  - Added 'Delete Invalid / Collapsed Feature' right-click repair action for OGC_INVALID_GEOMETRY (e.g. degenerate zero-length lines or zero-area polygons) with clearer makeValid diagnostics.
+  - Added bidirectional 2-way selection sync between TopoAudit Error Table and Map Canvas Preview Error Layers (Error_Point / Error_Line / Error_Polygon) while preserving Status filters and never interfering with source layer editing.
+  2.0.1:
   - Security hardening for QGIS Plugin Repository Bandit scan (replaced xml.etree.ElementTree with safe regex WKT extraction, removed assert in fixer, cleaned exception handlers).
   2.0.0:
   - Multi-format Spatial Data Audit (Active QGIS Project, Single File/GDB, Batch Folder) with one-click Load to Map & Excel/CSV reports.

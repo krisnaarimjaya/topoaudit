@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 
 from qgis.PyQt import QtCore, QtGui, QtWidgets
-from qgis.core import QgsProject
+from qgis.core import QgsProject, QgsVectorLayer
 
 from ..core.audit_engine import audit_sources
 from ..core.data_source import (
@@ -135,16 +135,26 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self._cancel_sync = False
         self._last_ui_pump = 0.0
         self._syncing_err_filters = False
+        self._syncing_map_selection = False
 
         self._init_ui()
         self._apply_styles()
+
+        # Connect QGIS Map Canvas selection signal for bidirectional Map <-> Error Table sync
+        if self.iface and self.iface.mapCanvas():
+            self.iface.mapCanvas().selectionChanged.connect(self._on_canvas_selection_changed)
 
     def sizeHint(self):
         return QtCore.QSize(320, 620)
 
     def cleanup(self):
-        """Stop any running background workers safely before plugin unload."""
+        """Stop any running background workers and disconnect canvas signals before plugin unload."""
         self._cancel_sync = True
+        if self.iface and self.iface.mapCanvas():
+            try:
+                self.iface.mapCanvas().selectionChanged.disconnect(self._on_canvas_selection_changed)
+            except (TypeError, RuntimeError):
+                log_info("Canvas selectionChanged signal already disconnected.")
         if self.audit_worker and self.audit_worker.isRunning():
             self.audit_worker.cancel()
             self.audit_worker.wait(2000)
@@ -1303,7 +1313,101 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             return
         err: Optional[TopologyError] = item.data(QtCore.Qt.UserRole)
         if err:
-            self.preview_mgr.zoom_and_flash(err)
+            self._syncing_map_selection = True
+            try:
+                self.preview_mgr.select_error_feature(err)
+                self.preview_mgr.zoom_and_flash(err)
+            finally:
+                self._syncing_map_selection = False
+
+    def _on_canvas_selection_changed(self, layer):
+        """Bidirectional sync (Preview Error Layer -> Error Table) for Error_Point / Error_Line / Error_Polygon."""
+        if self._syncing_map_selection or not self.topology_errors or layer is None:
+            return
+        if not isinstance(layer, QgsVectorLayer) or not layer.isValid():
+            return
+        # Strictly sync ONLY TopoAudit preview layers (never interfere when user selects/edits source layers)
+        if not bool(layer.customProperty("topoaudit_error_layer")):
+            return
+
+        sel_ids = layer.selectedFeatureIds()
+        if not sel_ids:
+            return
+
+        selected_keys = set()
+        for feat in layer.selectedFeatures():
+            selected_keys.add((
+                str(feat["layer_name"] or ""),
+                str(feat["rule_type"] or ""),
+                str(feat["fid_a"] or ""),
+                str(feat["fid_b"] or ""),
+            ))
+        if not selected_keys:
+            return
+
+        matching_rows: List[int] = []
+        for r in range(self.error_table.rowCount()):
+            item = self.error_table.item(r, 0)
+            if item is None:
+                continue
+            err: Optional[TopologyError] = item.data(QtCore.Qt.UserRole)
+            if err is None or err.status != "OPEN":
+                continue
+            err_key = (
+                err.layer_name,
+                err.rule_type,
+                str(err.feature_id),
+                str(err.ref_feature_id) if err.ref_feature_id is not None else "",
+            )
+            if err_key in selected_keys:
+                matching_rows.append(r)
+
+        if not matching_rows:
+            return
+
+        visible_matches = [r for r in matching_rows if not self.error_table.isRowHidden(r)]
+        filter_adjusted = False
+
+        # If the clicked OPEN preview marker is hidden by Layer/Rule/Severity/Geom filter,
+        # relax only those filters while preserving the user's Status filter.
+        if not visible_matches:
+            self._syncing_err_filters = True
+            try:
+                self.err_layer_filter.setCurrentIndex(0)
+                self.err_rule_filter.setCurrentIndex(0)
+                self.err_sev_filter.setCurrentIndex(0)
+                self.err_geom_filter.setCurrentIndex(0)
+            finally:
+                self._syncing_err_filters = False
+            self._sync_error_filters(reset=False)
+            visible_matches = [r for r in matching_rows if not self.error_table.isRowHidden(r)]
+            filter_adjusted = bool(visible_matches)
+
+        if not visible_matches:
+            return
+
+        self._syncing_map_selection = True
+        try:
+            sel_model = self.error_table.selectionModel()
+            sel_model.clearSelection()
+            sel_flags = (
+                QtCore.QItemSelectionModel.SelectionFlag.Select
+                | QtCore.QItemSelectionModel.SelectionFlag.Rows
+            )
+            for r in visible_matches:
+                sel_model.select(self.error_table.model().index(r, 0), sel_flags)
+            first_item = self.error_table.item(visible_matches[0], 0)
+            if first_item is not None:
+                self.error_table.scrollToItem(
+                    first_item,
+                    QtWidgets.QAbstractItemView.ScrollHint.PositionAtCenter,
+                )
+            suffix = " (rule filter cleared)" if filter_adjusted else ""
+            self.topo_status_lbl.setText(
+                f"Map selection synced: {len(visible_matches):,} matching error row(s) from '{layer.name()}'{suffix}."
+            )
+        finally:
+            self._syncing_map_selection = False
 
     @staticmethod
     def _style_status_item(item: QtWidgets.QTableWidgetItem, status: str):
@@ -1363,7 +1467,11 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             fid_int = int(raw_fid)
         except (ValueError, TypeError):
             return
-        lyr.selectByIds([fid_int])
+        self._syncing_map_selection = True
+        try:
+            lyr.selectByIds([fid_int])
+        finally:
+            self._syncing_map_selection = False
         if self.iface and self.iface.mapCanvas():
             canvas = self.iface.mapCanvas()
             feat = lyr.getFeature(fid_int)
@@ -1569,6 +1677,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             "fix_explode_singlepart",
             "fix_remove_dup_vertices",
             "fix_make_valid",
+            "fix_delete_invalid",
             "fix_delete_empty",
             "fix_delete_overshoot",
         }

@@ -89,6 +89,36 @@ class MapPreviewManager:
 
         return len(mem_layers)
 
+    def select_error_feature(self, error: TopologyError) -> None:
+        """Highlight the matching feature on TopoAudit preview error layers (Table -> Map sync)."""
+        project = QgsProject.instance()
+        if not project:
+            return
+
+        target_key = (
+            error.layer_name,
+            error.rule_type,
+            str(error.feature_id),
+            str(error.ref_feature_id) if error.ref_feature_id is not None else "",
+        )
+        for lyr in project.mapLayers().values():
+            if not isinstance(lyr, QgsVectorLayer) or not lyr.customProperty("topoaudit_error_layer"):
+                continue
+            match_ids = []
+            for feat in lyr.getFeatures():
+                feat_key = (
+                    str(feat["layer_name"] or ""),
+                    str(feat["rule_type"] or ""),
+                    str(feat["fid_a"] or ""),
+                    str(feat["fid_b"] or ""),
+                )
+                if feat_key == target_key:
+                    match_ids.append(feat.id())
+            if match_ids:
+                lyr.selectByIds(match_ids)
+            elif lyr.selectedFeatureCount() > 0:
+                lyr.removeSelection()
+
     def zoom_and_flash(self, error: TopologyError) -> bool:
         """Zoom the QGIS Map Canvas to the error geometry and flash it visibly."""
         if not self.iface or not self.iface.mapCanvas():

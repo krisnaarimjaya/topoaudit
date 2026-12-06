@@ -13,6 +13,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 from qgis.core import (
     QgsFeature,
     QgsFeatureRequest,
+    QgsFieldConstraints,
     QgsGeometry,
     QgsMapLayer,
     QgsPointXY,
@@ -20,6 +21,7 @@ from qgis.core import (
     QgsRectangle,
     QgsVectorDataProvider,
     QgsVectorLayer,
+    QgsVectorLayerUtils,
     QgsWkbTypes,
 )
 
@@ -44,6 +46,7 @@ class FixAction:
 RULE_FIX_ACTIONS: Dict[str, List[FixAction]] = {
     "OGC_INVALID_GEOMETRY": [
         FixAction("fix_make_valid", "Repair Invalid Geometry (makeValid)", "Rebuild geometry into a valid OGC structure"),
+        FixAction("fix_delete_invalid", "Delete Invalid / Collapsed Feature", "Delete degenerate zero-length or zero-area invalid feature that cannot be repaired by makeValid"),
     ],
     "GEOMETRI_KOSONG": [
         FixAction("fix_delete_empty", "Delete Empty Feature", "Remove feature with NULL/empty geometry"),
@@ -156,16 +159,93 @@ def _coerce_geom_for_layer(geom: QgsGeometry, layer: QgsVectorLayer) -> QgsGeome
     return out
 
 
-def _clone_feature_for_insert(src_feat: QgsFeature, layer: QgsVectorLayer, new_geom: QgsGeometry) -> QgsFeature:
-    """Create a new QgsFeature copying attributes while clearing autoincrement PK fields."""
-    new_f = QgsFeature(layer.fields())
-    attrs = list(src_feat.attributes())
-    for idx, fld in enumerate(layer.fields()):
-        if fld.name().lower() in ("fid", "objectid", "ogc_fid", "gid"):
-            attrs[idx] = None
-    new_f.setAttributes(attrs)
-    new_f.setGeometry(_coerce_geom_for_layer(new_geom, layer))
-    return new_f
+def _is_integer_field(fld) -> bool:
+    """Return True if a QgsField represents an integer/serial type (Qt5 & Qt6 safe)."""
+    tname = (fld.typeName() or "").lower()
+    return any(tok in tname for tok in ("int", "serial", "long"))
+
+
+def _parse_int(val) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    s = str(val).strip()
+    if s and (s.isdigit() or (s.startswith("-") and s[1:].isdigit())):
+        return int(s)
+    return None
+
+
+def _next_integer_pk(layer: QgsVectorLayer, field_idx: int, offset: int = 0) -> int:
+    """Compute next available integer PK across committed provider rows and active edit buffer."""
+    max_val = 0
+    provider_max = _parse_int(layer.maximumValue(field_idx))
+    if provider_max is not None:
+        max_val = max(max_val, provider_max)
+
+    buf = layer.editBuffer()
+    if buf is not None:
+        for feat in buf.addedFeatures().values():
+            parsed = _parse_int(feat.attribute(field_idx))
+            if parsed is not None:
+                max_val = max(max_val, parsed)
+    return max_val + 1 + offset
+
+
+def _create_feature_for_insert(
+    layer: QgsVectorLayer,
+    new_geom: QgsGeometry,
+    src_feat: Optional[QgsFeature] = None,
+    pk_offset: int = 0,
+) -> QgsFeature:
+    """
+    Create a new QgsFeature safe for committing to PostGIS, GeoPackage, SpatiaLite, SHP, or Memory.
+    Respects dynamic provider Primary Keys (e.g. PostGIS 'smid', 'gid', 'ogc_fid'), UNIQUE constraints,
+    and database sequences (nextval / Autogenerate) via QgsVectorLayerUtils.createFeature().
+    """
+    provider = layer.dataProvider()
+    pk_idxs: Set[int] = set(provider.pkAttributeIndexes()) if provider else set()
+    unique_idxs: Set[int] = set(pk_idxs)
+
+    fields = layer.fields()
+    for idx, fld in enumerate(fields):
+        constraints = fld.constraints().constraints()
+        if constraints & QgsFieldConstraints.Constraint.ConstraintUnique:
+            unique_idxs.add(idx)
+        elif fld.name().lower() in ("fid", "objectid", "ogc_fid", "gid"):
+            unique_idxs.add(idx)
+
+    attrs_dict: Dict[int, object] = {}
+    src_attrs = list(src_feat.attributes()) if src_feat is not None else []
+
+    for idx, fld in enumerate(fields):
+        if idx not in unique_idxs:
+            if src_feat is not None and idx < len(src_attrs):
+                attrs_dict[idx] = src_attrs[idx]
+            continue
+
+        # Primary key / UNIQUE column: let DB sequence or layer default handle it if available
+        default_clause = provider.defaultValueClause(idx) if provider else ""
+        default_def = layer.defaultValueDefinition(idx)
+        if default_clause or default_def.isValid():
+            continue
+
+        # Fallback for PostGIS/DB integer PK tables without SERIAL/sequence (e.g. imported 'smid')
+        if idx in pk_idxs and _is_integer_field(fld):
+            attrs_dict[idx] = _next_integer_pk(layer, idx, offset=pk_offset)
+
+    coerced_geom = _coerce_geom_for_layer(new_geom, layer)
+    return QgsVectorLayerUtils.createFeature(layer, coerced_geom, attrs_dict)
+
+
+def _clone_feature_for_insert(
+    src_feat: QgsFeature,
+    layer: QgsVectorLayer,
+    new_geom: QgsGeometry,
+    pk_offset: int = 0,
+) -> QgsFeature:
+    """Create a new QgsFeature copying non-PK attributes safely for any provider."""
+    return _create_feature_for_insert(layer, new_geom, src_feat=src_feat, pk_offset=pk_offset)
 
 
 def _to_int_fid(val) -> Optional[int]:
@@ -253,9 +333,25 @@ def _apply_single_fix_in_edit_buffer(
         fixed = clean_g.makeValid()
         coerced = _coerce_geom_for_layer(fixed, layer)
         if coerced.isEmpty():
-            return False, f"Could not repair FID {fid_a} into a valid {QgsWkbTypes.geometryDisplayString(QgsWkbTypes.geometryType(layer.wkbType()))}."
+            target_label = QgsWkbTypes.geometryDisplayString(QgsWkbTypes.geometryType(layer.wkbType()))
+            collapsed_to = (
+                QgsWkbTypes.geometryDisplayString(QgsWkbTypes.geometryType(fixed.wkbType()))
+                if (fixed and not fixed.isEmpty())
+                else "Empty"
+            )
+            return (
+                False,
+                f"FID {fid_a} is a collapsed/degenerate geometry (makeValid produced {collapsed_to}) "
+                f"and cannot become a valid {target_label}. Use 'Delete Invalid / Collapsed Feature' to remove it.",
+            )
         ok = layer.changeGeometry(fid_a, coerced)
         return ok, f"Repaired invalid geometry on FID {fid_a}." if ok else f"Failed updating FID {fid_a}."
+
+    if action_id == "fix_delete_invalid":
+        if fid_a is None:
+            return False, "Invalid feature ID."
+        ok = layer.deleteFeature(fid_a)
+        return ok, f"Deleted invalid/collapsed feature FID {fid_a}." if ok else f"Failed deleting FID {fid_a}."
 
     if action_id == "fix_delete_empty":
         if fid_a is None:
@@ -302,7 +398,7 @@ def _apply_single_fix_in_edit_buffer(
         for p in parts[1:]:
             cp = _coerce_geom_for_layer(p, layer)
             if not cp.isEmpty():
-                new_feats.append(_clone_feature_for_insert(feat, layer, cp))
+                new_feats.append(_clone_feature_for_insert(feat, layer, cp, pk_offset=len(new_feats)))
         ok_add = layer.addFeatures(new_feats) if new_feats else True
         return ok_add, f"Exploded FID {fid_a} into {1 + len(new_feats)} singlepart features."
 
@@ -473,8 +569,7 @@ def _apply_single_fix_in_edit_buffer(
         gap_geom = QgsGeometry.fromWkt(err.geometry_wkt)
         if not gap_geom or gap_geom.isEmpty():
             return False, "Invalid gap geometry."
-        new_f = QgsFeature(layer.fields())
-        new_f.setGeometry(_coerce_geom_for_layer(gap_geom, layer))
+        new_f = _create_feature_for_insert(layer, gap_geom, src_feat=None)
         ok = layer.addFeatures([new_f])
         return ok, "Created new polygon feature filling the gap."
 
@@ -509,6 +604,7 @@ def _apply_single_fix_in_edit_buffer(
 
 FEATURE_WIDE_ACTIONS = {
     "fix_make_valid",
+    "fix_delete_invalid",
     "fix_remove_dup_vertices",
     "fix_explode_singlepart",
     "fix_delete_empty",

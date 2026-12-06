@@ -2,6 +2,19 @@
 
 All notable changes to **TopoAudit** are documented in this file.
 
+## [2.0.2] — 2026-12-06
+
+### Fixed & Improved
+- **PostGIS & Database Primary Key Safe Repair (`fixer.py`)**:
+  - Replaced hardcoded PK field clearing with dynamic provider PK detection (`dataProvider().pkAttributeIndexes()`) and `UNIQUE` constraint inspection (`QgsFieldConstraints.Constraint.ConstraintUnique`), resolving PostGIS `duplicate key value violates unique constraint` errors (e.g. `smid`) during feature-creating repairs (`Explode Multipart`, `Split Lines`, `Create Gap Polygon`).
+  - Uses `QgsVectorLayerUtils.createFeature()` so database sequences (`nextval(...)` / `Autogenerate`) are respected automatically, with a safe `MAX(pk) + 1` fallback across committed rows and the active edit buffer for integer PK tables without sequences.
+- **Degenerate / Collapsed Invalid Geometry Handling (`fixer.py`)**:
+  - Added **`Delete Invalid / Collapsed Feature`** right-click repair action on `OGC_INVALID_GEOMETRY` for zero-length lines or zero-area polygons that collapse into lower-dimension geometries under `makeValid()`.
+  - Improved `makeValid` failure diagnostics to state the collapsed geometry type clearly.
+- **Bidirectional Map Preview ↔ Error Table Sync (`dock_widget.py`, `map_preview.py`)**:
+  - Selecting feature(s) on TopoAudit preview layers (`Error_Point`, `Error_Line`, `Error_Polygon`) now automatically selects and scrolls to the matching `OPEN` row(s) in the Topology Error table (preserving the active `Status` filter and never interfering with source-layer selections/edits).
+  - Clicking an error row in the table now highlights the corresponding preview marker on the Map Canvas alongside Zoom & Flash.
+
 ## [2.0.1] — 2026-12-05
 
 ### Security & Compatibility
