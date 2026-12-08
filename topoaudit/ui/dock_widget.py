@@ -239,8 +239,16 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() == QtCore.QEvent.WindowStateChange:
+        ev_type = event.type()
+        if ev_type == QtCore.QEvent.Type.WindowStateChange:
             self._sync_window_buttons()
+        elif not self._applying_styles and ev_type in (
+            QtCore.QEvent.Type.PaletteChange,
+            QtCore.QEvent.Type.ApplicationPaletteChange,
+        ):
+            if hasattr(self, "audit_status_lbl"):
+                if is_dark_theme(self) != self._last_applied_dark:
+                    QtCore.QTimer.singleShot(0, self._apply_styles)
 
     # ==========================================================================
     # Table Scrolling & Column Auto-Fit Helpers
@@ -1955,19 +1963,6 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             QtWidgets.QMessageBox.information(self, "Exported", f"Saved ({len(errs):,} error(s)):\n{fp}")
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Export Error", str(exc))
-
-    def changeEvent(self, event):
-        """Automatically re-apply Light/Dark theme styles when QGIS palette actually flips."""
-        super().changeEvent(event)
-        if self._applying_styles:
-            return
-        if event.type() in (
-            QtCore.QEvent.Type.PaletteChange,
-            QtCore.QEvent.Type.ApplicationPaletteChange,
-        ):
-            if hasattr(self, "audit_status_lbl"):
-                if is_dark_theme(self) != self._last_applied_dark:
-                    QtCore.QTimer.singleShot(0, self._apply_styles)
 
     def _apply_styles(self, force: bool = False):
         if self._applying_styles:
