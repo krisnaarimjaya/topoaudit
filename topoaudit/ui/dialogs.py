@@ -14,6 +14,7 @@ from ..core.models import TopologyRule
 from ..topology import RuleRegistry
 from ..topology.base_rule import RuleMetadata
 from .rule_illustrations import RuleIllustrationWidget
+from .theme import get_theme_palette
 
 
 class MultiSelectFieldButton(QtWidgets.QToolButton):
@@ -35,11 +36,13 @@ class MultiSelectFieldButton(QtWidgets.QToolButton):
         self._placeholder = placeholder
         self._syncing = False
 
+        pal = get_theme_palette(self)
         self.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
         self.setStyleSheet(
-            "QToolButton { text-align: left; padding: 4px 20px 4px 8px; "
-            "border: 1px solid #CBD5E1; border-radius: 3px; background: white; }"
+            f"QToolButton {{ text-align: left; padding: 4px 20px 4px 8px; "
+            f"border: 1px solid {pal['toolbtn_border']}; border-radius: 3px; "
+            f"background: {pal['toolbtn_bg']}; color: {pal['toolbtn_fg']}; }}"
             "QToolButton:hover { border-color: #0284C7; }"
         )
 
@@ -237,11 +240,14 @@ class AddRuleDialog(QtWidgets.QDialog):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.setSpacing(10)
 
+        pal = get_theme_palette(self)
+
         # --- Top: Rule Illustration & Description Card ---
         preview_card = QtWidgets.QFrame()
         preview_card.setObjectName("previewCard")
         preview_card.setStyleSheet(
-            "QFrame#previewCard { background-color: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 7px; }"
+            f"QFrame#previewCard {{ background-color: {pal['preview_bg']}; "
+            f"border: 1px solid {pal['preview_border']}; border-radius: 7px; }}"
         )
         p_lay = QtWidgets.QHBoxLayout(preview_card)
         p_lay.setContentsMargins(10, 10, 12, 10)
@@ -255,17 +261,17 @@ class AddRuleDialog(QtWidgets.QDialog):
 
         self.rule_title_lbl = QtWidgets.QLabel()
         self.rule_title_lbl.setWordWrap(True)
-        self.rule_title_lbl.setStyleSheet("font-size: 10.5pt; font-weight: bold; color: #0F172A;")
+        self.rule_title_lbl.setStyleSheet(f"font-size: 10.5pt; font-weight: bold; color: {pal['preview_title']};")
         info_col.addWidget(self.rule_title_lbl)
 
         self.rule_badge_lbl = QtWidgets.QLabel()
         self.rule_badge_lbl.setWordWrap(True)
-        self.rule_badge_lbl.setStyleSheet("font-size: 8pt; font-weight: bold; color: #0369A1;")
+        self.rule_badge_lbl.setStyleSheet(f"font-size: 8pt; font-weight: bold; color: {pal['preview_badge']};")
         info_col.addWidget(self.rule_badge_lbl)
 
         self.hint_lbl = QtWidgets.QLabel()
         self.hint_lbl.setWordWrap(True)
-        self.hint_lbl.setStyleSheet("font-size: 9pt; color: #1E3A8A;")
+        self.hint_lbl.setStyleSheet(f"font-size: 9pt; color: {pal['preview_hint']};")
         info_col.addWidget(self.hint_lbl, 1)
 
         tip_lbl = QtWidgets.QLabel(
@@ -273,7 +279,7 @@ class AddRuleDialog(QtWidgets.QDialog):
             "bidirectional geometry filtering automatically pairs only compatible matches."
         )
         tip_lbl.setWordWrap(True)
-        tip_lbl.setStyleSheet("font-size: 7.8pt; color: #475569; font-style: italic;")
+        tip_lbl.setStyleSheet(f"font-size: 7.8pt; color: {pal['preview_tip']}; font-style: italic;")
         info_col.addWidget(tip_lbl)
 
         p_lay.addLayout(info_col, 1)
@@ -405,7 +411,8 @@ class AddRuleDialog(QtWidgets.QDialog):
         self.summary_lbl = QtWidgets.QLabel()
         self.summary_lbl.setWordWrap(True)
         self.summary_lbl.setStyleSheet(
-            "background-color: #F8FAFC; color: #334155; border: 1px solid #CBD5E1; "
+            f"background-color: {pal['summary_neutral_bg']}; color: {pal['summary_neutral_fg']}; "
+            f"border: 1px solid {pal['summary_neutral_border']}; "
             "border-radius: 5px; padding: 6px 10px; font-size: 8.5pt; font-weight: bold;"
         )
         layout.addWidget(self.summary_lbl)
@@ -421,7 +428,7 @@ class AddRuleDialog(QtWidgets.QDialog):
             "QPushButton { background-color: #0284C7; color: white; font-weight: bold; "
             "border: none; border-radius: 4px; padding: 6px 14px; }"
             "QPushButton:hover { background-color: #0369A1; }"
-            "QPushButton:disabled { background-color: #94A3B8; }"
+            f"QPushButton:disabled {{ background-color: {pal['btn_disabled_bg']}; color: {pal['btn_disabled_fg']}; }}"
         )
         self.ok_btn.clicked.connect(self.accept)
         btn_row.addWidget(cancel_btn)
@@ -680,15 +687,16 @@ class AddRuleDialog(QtWidgets.QDialog):
         self._apply_cascading_filter()
 
     def _set_item_enabled(self, item: QtWidgets.QListWidgetItem, enabled: bool):
+        pal = get_theme_palette(self)
         flags = item.flags()
         if enabled:
             item.setFlags(flags | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
-            item.setForeground(QtGui.QBrush(QtGui.QColor("#0F172A")))
+            item.setForeground(QtGui.QBrush(QtGui.QColor(pal["body_text"])))
         else:
             if item.checkState() == QtCore.Qt.Checked:
                 item.setCheckState(QtCore.Qt.Unchecked)
             item.setFlags((flags & ~QtCore.Qt.ItemIsEnabled) | QtCore.Qt.ItemIsUserCheckable)
-            item.setForeground(QtGui.QBrush(QtGui.QColor("#94A3B8")))
+            item.setForeground(QtGui.QBrush(QtGui.QColor(pal["disabled_text"])))
 
     def _apply_cascading_filter(self):
         self._syncing = True
@@ -870,6 +878,7 @@ class AddRuleDialog(QtWidgets.QDialog):
         return pairs
 
     def _update_summary(self):
+        pal = get_theme_palette(self)
         checked_rules = self._checked_rules()
         checked_targets = self._checked_targets()
         pairs = self._compute_compatible_pairs()
@@ -877,7 +886,8 @@ class AddRuleDialog(QtWidgets.QDialog):
         if not checked_rules and not checked_targets:
             self.summary_lbl.setText("Select one or more Topology Rules and Target Layers to build compatible pairs.")
             self.summary_lbl.setStyleSheet(
-                "background-color: #F8FAFC; color: #475569; border: 1px solid #CBD5E1; "
+                f"background-color: {pal['summary_neutral_bg']}; color: {pal['muted_text']}; "
+                f"border: 1px solid {pal['summary_neutral_border']}; "
                 "border-radius: 5px; padding: 6px 10px; font-size: 8.5pt;"
             )
             self.ok_btn.setText("Add Rule(s)")
@@ -893,7 +903,8 @@ class AddRuleDialog(QtWidgets.QDialog):
                 msg = "No valid rule-layer pairs (check Reference Layer B or geometry compatibility)."
             self.summary_lbl.setText(msg)
             self.summary_lbl.setStyleSheet(
-                "background-color: #FEF3C7; color: #92400E; border: 1px solid #FDE68A; "
+                f"background-color: {pal['summary_warn_bg']}; color: {pal['summary_warn_fg']}; "
+                f"border: 1px solid {pal['summary_warn_border']}; "
                 "border-radius: 5px; padding: 6px 10px; font-size: 8.5pt; font-weight: bold;"
             )
             self.ok_btn.setText("Add Rule(s)")
@@ -905,7 +916,8 @@ class AddRuleDialog(QtWidgets.QDialog):
             f"({len(checked_rules)} rule(s) × {len(checked_targets)} target layer(s), auto-matched by geometry)."
         )
         self.summary_lbl.setStyleSheet(
-            "background-color: #ECFDF5; color: #065F46; border: 1px solid #A7F3D0; "
+            f"background-color: {pal['summary_ok_bg']}; color: {pal['summary_ok_fg']}; "
+            f"border: 1px solid {pal['summary_ok_border']}; "
             "border-radius: 5px; padding: 6px 10px; font-size: 8.5pt; font-weight: bold;"
         )
         self.ok_btn.setText(f"Add {len(pairs)} Rule(s)")
@@ -957,3 +969,254 @@ class AddRuleDialog(QtWidgets.QDialog):
             return None
         rules[0].rule_id = rule_id
         return rules[0]
+
+
+class EditRuleDialog(QtWidgets.QDialog):
+    """
+    In-place editor dialog for an existing TopologyRule.
+    Allows modifying Tolerance (m), Severity, Reference Layer (B), and rule-specific
+    Advanced Parameters without removing and re-adding the rule.
+    """
+
+    def __init__(
+        self,
+        rule: TopologyRule,
+        layers_metadata: Dict[str, Dict[str, Any]],
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.rule = rule
+        self.layers_metadata = layers_metadata
+        self.meta: Optional[RuleMetadata] = next(
+            (m for m in RuleRegistry.all_metadata() if m.code == rule.rule_type),
+            None,
+        )
+        self._params: Dict[str, Any] = dict(rule.params or {})
+
+        self.setWindowTitle(f"Edit Topology Rule — {rule.rule_id} ({rule.target_layer})")
+        self.resize(620, 420)
+        self._init_ui()
+
+    def _init_ui(self):
+        pal = get_theme_palette(self)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+
+        # --- Top: Rule Illustration & Header Card ---
+        preview_card = QtWidgets.QFrame()
+        preview_card.setObjectName("previewCard")
+        preview_card.setStyleSheet(
+            f"QFrame#previewCard {{ background-color: {pal['preview_bg']}; "
+            f"border: 1px solid {pal['preview_border']}; border-radius: 7px; }}"
+        )
+        p_lay = QtWidgets.QHBoxLayout(preview_card)
+        p_lay.setContentsMargins(10, 10, 12, 10)
+        p_lay.setSpacing(12)
+
+        self.illustration = RuleIllustrationWidget(self)
+        self.illustration.set_rule(
+            self.rule.rule_type,
+            self.meta.category if self.meta else "",
+        )
+        p_lay.addWidget(self.illustration)
+
+        info_col = QtWidgets.QVBoxLayout()
+        info_col.setSpacing(4)
+
+        title_txt = self.meta.display_name if self.meta else self.rule.rule_type
+        title_lbl = QtWidgets.QLabel(title_txt)
+        title_lbl.setWordWrap(True)
+        title_lbl.setStyleSheet(f"font-size: 10.5pt; font-weight: bold; color: {pal['preview_title']};")
+        info_col.addWidget(title_lbl)
+
+        badge_lbl = QtWidgets.QLabel(
+            f"Rule ID: {self.rule.rule_id}   |   Target (A): {self.rule.target_layer}   |   Code: {self.rule.rule_type}"
+        )
+        badge_lbl.setWordWrap(True)
+        badge_lbl.setStyleSheet(f"font-size: 8pt; font-weight: bold; color: {pal['preview_badge']};")
+        info_col.addWidget(badge_lbl)
+
+        desc_lbl = QtWidgets.QLabel((self.meta.description if self.meta else "") or title_txt)
+        desc_lbl.setWordWrap(True)
+        desc_lbl.setStyleSheet(f"font-size: 9pt; color: {pal['preview_hint']};")
+        info_col.addWidget(desc_lbl, 1)
+
+        p_lay.addLayout(info_col, 1)
+        layout.addWidget(preview_card)
+
+        # --- Core Settings: Tolerance, Severity, Reference Layer (B) ---
+        core_group = QtWidgets.QGroupBox("Rule Settings")
+        core_form = QtWidgets.QGridLayout(core_group)
+        core_form.setContentsMargins(10, 8, 10, 8)
+        core_form.setHorizontalSpacing(12)
+        core_form.setVerticalSpacing(8)
+
+        core_form.addWidget(QtWidgets.QLabel("Tolerance (m):"), 0, 0)
+        self.tol_spin = QtWidgets.QDoubleSpinBox()
+        self.tol_spin.setRange(0.0, 100000.0)
+        self.tol_spin.setDecimals(4)
+        self.tol_spin.setSingleStep(0.001)
+        self.tol_spin.setValue(float(self.rule.tolerance))
+        core_form.addWidget(self.tol_spin, 0, 1)
+
+        core_form.addWidget(QtWidgets.QLabel("Severity:"), 0, 2)
+        self.severity_combo = QtWidgets.QComboBox()
+        self.severity_combo.addItems(["CRITICAL", "WARNING", "INFO"])
+        sidx = self.severity_combo.findText(self.rule.severity or "WARNING")
+        if sidx >= 0:
+            self.severity_combo.setCurrentIndex(sidx)
+        core_form.addWidget(self.severity_combo, 0, 3)
+
+        self.ref_combo: Optional[QtWidgets.QComboBox] = None
+        if self.meta and self.meta.ref_categories:
+            core_form.addWidget(QtWidgets.QLabel("Reference Layer (B):"), 1, 0)
+            self.ref_combo = QtWidgets.QComboBox()
+            ref_cats = set(self.meta.ref_categories or ())
+            for name, info in sorted(self.layers_metadata.items(), key=lambda kv: kv[0].lower()):
+                cat = str(info.get("category", "UNKNOWN")).upper()
+                if not ref_cats or cat in ref_cats:
+                    gtype = info.get("geom_type", "")
+                    self.ref_combo.addItem(f"{name} ({gtype})" if gtype else name, name)
+            if self.rule.reference_layer:
+                ridx = self.ref_combo.findData(self.rule.reference_layer)
+                if ridx >= 0:
+                    self.ref_combo.setCurrentIndex(ridx)
+                else:
+                    self.ref_combo.addItem(self.rule.reference_layer, self.rule.reference_layer)
+                    self.ref_combo.setCurrentIndex(self.ref_combo.count() - 1)
+            core_form.addWidget(self.ref_combo, 1, 1, 1, 3)
+
+        layout.addWidget(core_group)
+
+        # --- Dynamic Advanced Parameters ---
+        specs = getattr(self.meta, "param_specs", ()) if self.meta else ()
+        if specs:
+            params_group = QtWidgets.QGroupBox(f"Advanced Parameters — {title_txt}")
+            params_lay = QtWidgets.QGridLayout(params_group)
+            params_lay.setContentsMargins(10, 8, 10, 8)
+            params_lay.setHorizontalSpacing(10)
+            params_lay.setVerticalSpacing(6)
+
+            avail_fields = list(self.layers_metadata.get(self.rule.target_layer, {}).get("fields") or [])
+            avail_fields.sort(key=str.lower)
+
+            for idx, spec in enumerate(specs):
+                row = idx // 2
+                col_base = (idx % 2) * 2
+                current_val = self._params.get(spec.key, spec.default)
+
+                if spec.param_type == "bool":
+                    cb = QtWidgets.QCheckBox(spec.label)
+                    cb.setChecked(bool(current_val))
+                    cb.setToolTip(spec.tooltip)
+                    cb.toggled.connect(lambda checked, s=spec: self._set_param(s, bool(checked)))
+                    params_lay.addWidget(cb, row, col_base, 1, 2)
+                elif spec.param_type == "float":
+                    lbl = QtWidgets.QLabel(f"{spec.label}:")
+                    lbl.setToolTip(spec.tooltip)
+                    spin = QtWidgets.QDoubleSpinBox()
+                    spin.setRange(spec.min_val, spec.max_val)
+                    spin.setDecimals(spec.decimals)
+                    spin.setSingleStep(spec.step)
+                    if spec.unit:
+                        spin.setSuffix(f" {spec.unit}")
+                    spin.setValue(float(current_val))
+                    spin.setToolTip(spec.tooltip)
+                    spin.valueChanged.connect(lambda val, s=spec: self._set_param(s, float(val)))
+                    params_lay.addWidget(lbl, row, col_base)
+                    params_lay.addWidget(spin, row, col_base + 1)
+                elif spec.param_type == "field_multi":
+                    lbl = QtWidgets.QLabel(f"{spec.label}:")
+                    lbl.setToolTip(spec.tooltip)
+                    ms_btn = MultiSelectFieldButton(
+                        available_fields=avail_fields,
+                        selected_csv=str(current_val),
+                        placeholder=spec.placeholder or "Select attribute field(s)...",
+                        parent=params_group,
+                    )
+                    ms_btn.setToolTip(spec.tooltip)
+                    ms_btn.selectionChanged.connect(lambda csv_txt, s=spec: self._set_param(s, csv_txt))
+                    params_lay.addWidget(lbl, row, col_base)
+                    params_lay.addWidget(ms_btn, row, col_base + 1)
+                elif spec.param_type == "field_single":
+                    lbl = QtWidgets.QLabel(f"{spec.label}:")
+                    lbl.setToolTip(spec.tooltip)
+                    combo = QtWidgets.QComboBox()
+                    combo.setEditable(True)
+                    combo.addItem("(None)", "")
+                    for fn in avail_fields:
+                        combo.addItem(fn, fn)
+                    cur_str = str(current_val).strip()
+                    if cur_str:
+                        cidx = combo.findText(cur_str, QtCore.Qt.MatchFixedString)
+                        if cidx >= 0:
+                            combo.setCurrentIndex(cidx)
+                        else:
+                            combo.setCurrentText(cur_str)
+                    combo.setToolTip(spec.tooltip)
+                    combo.currentTextChanged.connect(
+                        lambda txt, s=spec: self._set_param(s, "" if txt.strip() == "(None)" else txt.strip())
+                    )
+                    params_lay.addWidget(lbl, row, col_base)
+                    params_lay.addWidget(combo, row, col_base + 1)
+                else:
+                    lbl = QtWidgets.QLabel(f"{spec.label}:")
+                    lbl.setToolTip(spec.tooltip)
+                    edit = QtWidgets.QLineEdit(str(current_val))
+                    if spec.placeholder:
+                        edit.setPlaceholderText(spec.placeholder)
+                    edit.setToolTip(spec.tooltip)
+                    edit.textChanged.connect(lambda txt, s=spec: self._set_param(s, txt.strip()))
+                    params_lay.addWidget(lbl, row, col_base)
+                    params_lay.addWidget(edit, row, col_base + 1)
+
+            layout.addWidget(params_group)
+
+        layout.addStretch(1)
+
+        # --- Action Buttons ---
+        btn_row = QtWidgets.QHBoxLayout()
+        reset_btn = QtWidgets.QPushButton("Reset Defaults")
+        reset_btn.setToolTip("Reset tolerance, severity, and parameters to rule defaults")
+        reset_btn.clicked.connect(self._reset_defaults)
+        btn_row.addWidget(reset_btn)
+        btn_row.addStretch()
+
+        cancel_btn = QtWidgets.QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        save_btn = QtWidgets.QPushButton("Save Changes")
+        save_btn.setDefault(True)
+        save_btn.setStyleSheet(
+            "QPushButton { background-color: #0284C7; color: white; font-weight: bold; "
+            "border: none; border-radius: 4px; padding: 6px 14px; }"
+            "QPushButton:hover { background-color: #0369A1; }"
+        )
+        save_btn.clicked.connect(self.accept)
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(save_btn)
+        layout.addLayout(btn_row)
+
+    def _set_param(self, spec, value: Any):
+        if value == spec.default or (isinstance(value, str) and value == "" and spec.default == ""):
+            self._params.pop(spec.key, None)
+        else:
+            self._params[spec.key] = value
+
+    def _reset_defaults(self):
+        if self.meta:
+            self.tol_spin.setValue(float(self.meta.default_tolerance))
+            sidx = self.severity_combo.findText(self.meta.default_severity)
+            if sidx >= 0:
+                self.severity_combo.setCurrentIndex(sidx)
+        self._params.clear()
+        self.accept()
+
+    def apply_to_rule(self) -> TopologyRule:
+        """Apply edited settings directly onto the existing TopologyRule instance."""
+        self.rule.tolerance = float(self.tol_spin.value())
+        self.rule.severity = self.severity_combo.currentText()
+        if self.ref_combo is not None:
+            self.rule.reference_layer = self.ref_combo.currentData() or None
+        self.rule.params = dict(self._params)
+        return self.rule

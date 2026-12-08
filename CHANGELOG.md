@@ -2,6 +2,16 @@
 
 All notable changes to **TopoAudit** are documented in this file.
 
+## [2.0.3] — 2026-12-08
+
+### Added & Improved
+- **Dual Mode UI Theme Support (Auto Light / Dark Mode)**:
+  - Added centralized theme module (`topoaudit/ui/theme.py`) that automatically detects QGIS's active palette (*Default Light*, *Night Mapping*, *Blend of Gray*, or OS Dark Mode) using Qt5/Qt6-compatible `QPalette.ColorRole.Window`.
+  - Updated `TopoAuditDockWidget` KPI cards, buttons, status/count labels, and table cell colors (`OPEN`, `FIXED`, `EXCEPTION`, `WARNING`, `CRITICAL`) to adapt cleanly to both Light and Dark modes, with live `changeEvent` re-styling when switching QGIS themes.
+  - Updated `AddRuleDialog`, `MultiSelectFieldButton`, and all 15 `QPainter` vector rule illustrations (`rule_illustrations.py`) with high-contrast Dark Mode surfaces, borders, gridlines, and legends.
+- **In-Place Topology Rule Editor (`EditRuleDialog`)**:
+  - Added **`Edit`** button and **double-click** support on the Topology Rules table (`dock_widget.py`, `dialogs.py`) so users can directly edit `Tolerance (m)`, `Severity`, `Reference Layer (B)`, and all dynamic `Advanced Parameters` (including `MultiSelectFieldButton` attribute dropdowns and `Reset Defaults`) without removing and re-adding rules.
+
 ## [2.0.2] — 2026-12-06
 
 ### Fixed & Improved

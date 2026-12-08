@@ -33,8 +33,9 @@ from ..exporters.spatial_exporter import export_errors_to_geopackage
 from ..topology import RuleRegistry, load_rules_from_json, save_rules_to_json
 from ..topology.fixer import apply_fixes, get_available_fixes, resolve_project_layer
 from ..topology.runner import run_topology_validation
-from .dialogs import AddRuleDialog, FieldDetailDialog
+from .dialogs import AddRuleDialog, EditRuleDialog, FieldDetailDialog
 from .map_preview import MapPreviewManager
+from .theme import get_theme_palette, is_dark_theme
 
 
 class NumericItem(QtWidgets.QTableWidgetItem):
@@ -136,6 +137,9 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self._last_ui_pump = 0.0
         self._syncing_err_filters = False
         self._syncing_map_selection = False
+        self._applying_styles = False
+        self._last_applied_dark: Optional[bool] = None
+        self._stat_cards: List[tuple] = []
 
         self._init_ui()
         self._apply_styles()
@@ -333,25 +337,21 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.tabs.addTab(self.tab_topo, "2. Topology QC")
         main_layout.addWidget(self.tabs)
 
-    def _create_stat_card(self, title: str, value: str, color: str) -> QtWidgets.QFrame:
+    def _create_stat_card(self, title: str, value: str, accent_key: str) -> QtWidgets.QFrame:
         card = QtWidgets.QFrame()
         card.setObjectName("statCard")
         card.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
         card.setMinimumWidth(46)
-        card.setStyleSheet(
-            f"QFrame#statCard {{ background: white; border: 1px solid #CBD5E1; "
-            f"border-left: 3px solid {color}; border-radius: 5px; }}"
-        )
         lay = QtWidgets.QVBoxLayout(card)
         lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(1)
         t_lbl = QtWidgets.QLabel(title)
-        t_lbl.setStyleSheet("font-size: 7pt; color: #64748B; font-weight: bold;")
         v_lbl = QtWidgets.QLabel(value)
-        v_lbl.setStyleSheet(f"font-size: 11.5pt; color: {color}; font-weight: bold;")
         lay.addWidget(t_lbl)
         lay.addWidget(v_lbl)
+        card.title_label = t_lbl
         card.value_label = v_lbl
+        self._stat_cards.append((card, accent_key))
         return card
 
     # --------------------------------------------------------------------------
@@ -408,11 +408,11 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         # Stat cards
         cards = QtWidgets.QHBoxLayout()
         cards.setSpacing(4)
-        self.card_sources = self._create_stat_card("SOURCES", "0", "#0284C7")
-        self.card_layers = self._create_stat_card("LAYERS", "0", "#2563EB")
-        self.card_features = self._create_stat_card("FEATURES", "0", "#10B981")
-        self.card_empty = self._create_stat_card("EMPTY", "0", "#F59E0B")
-        self.card_nosrid = self._create_stat_card("NO SRID", "0", "#EF4444")
+        self.card_sources = self._create_stat_card("SOURCES", "0", "kpi_sources")
+        self.card_layers = self._create_stat_card("LAYERS", "0", "kpi_layers")
+        self.card_features = self._create_stat_card("FEATURES", "0", "kpi_features")
+        self.card_empty = self._create_stat_card("EMPTY", "0", "kpi_empty")
+        self.card_nosrid = self._create_stat_card("NO SRID", "0", "kpi_nosrid")
         for c in (self.card_sources, self.card_layers, self.card_features, self.card_empty, self.card_nosrid):
             cards.addWidget(c, 1)
         lay.addLayout(cards)
@@ -535,6 +535,11 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.btn_add_rule.clicked.connect(self._open_add_rule_dialog)
         r_bar1.addWidget(self.btn_add_rule)
 
+        self.btn_edit_rule = QtWidgets.QPushButton("Edit")
+        self.btn_edit_rule.setToolTip("Edit selected rule tolerance, severity, and parameters (or double-click row)")
+        self.btn_edit_rule.clicked.connect(lambda: self._open_edit_rule_dialog(None))
+        r_bar1.addWidget(self.btn_edit_rule)
+
         self.btn_del_rule = QtWidgets.QPushButton("- Del")
         self.btn_del_rule.setToolTip("Remove selected rule(s)")
         self.btn_del_rule.clicked.connect(self._delete_selected_rule)
@@ -568,6 +573,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.rule_table.setAlternatingRowColors(True)
         self.rule_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self._configure_table_scrolling(self.rule_table)
+        self.rule_table.cellDoubleClicked.connect(self._on_rule_row_double_clicked)
         self.rule_table.setColumnWidth(0, 36)
         self.rule_table.setColumnWidth(1, 56)
         self.rule_table.setColumnWidth(2, 140)
@@ -618,9 +624,9 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         # Error Stat cards
         ecards = QtWidgets.QHBoxLayout()
         ecards.setSpacing(4)
-        self.card_err_total = self._create_stat_card("TOTAL ERRORS", "0", "#DC2626")
-        self.card_err_crit = self._create_stat_card("CRITICAL", "0", "#EF4444")
-        self.card_err_warn = self._create_stat_card("WARNING", "0", "#F59E0B")
+        self.card_err_total = self._create_stat_card("TOTAL ERRORS", "0", "kpi_err_total")
+        self.card_err_crit = self._create_stat_card("CRITICAL", "0", "kpi_err_crit")
+        self.card_err_warn = self._create_stat_card("WARNING", "0", "kpi_err_warn")
         for c in (self.card_err_total, self.card_err_crit, self.card_err_warn):
             ecards.addWidget(c, 1)
         errors_lay.addLayout(ecards)
@@ -838,16 +844,17 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.audit_table.setItem(row, 5, QtWidgets.QTableWidgetItem(rec.geom_type))
         self.audit_table.setItem(row, 6, QtWidgets.QTableWidgetItem(rec.dimension))
 
+        pal = get_theme_palette(self)
         srid_item = QtWidgets.QTableWidgetItem(rec.srid)
         if rec.srid == "Undefined":
-            srid_item.setForeground(QtGui.QBrush(QtGui.QColor("#DC2626")))
+            srid_item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_crit"])))
         self.audit_table.setItem(row, 7, srid_item)
         self.audit_table.setItem(row, 8, QtWidgets.QTableWidgetItem(rec.crs_name))
 
         cnt_item = NumericItem(rec.record_count)
         cnt_item.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         if rec.record_count == 0:
-            cnt_item.setForeground(QtGui.QBrush(QtGui.QColor("#D97706")))
+            cnt_item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_warn"])))
         self.audit_table.setItem(row, 9, cnt_item)
 
         self.audit_table.setItem(row, 10, QtWidgets.QTableWidgetItem(rec.primary_key))
@@ -856,7 +863,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         qc_item = QtWidgets.QTableWidgetItem(rec.qc_status)
         qc_item.setTextAlignment(QtCore.Qt.AlignCenter)
         qc_item.setForeground(
-            QtGui.QBrush(QtGui.QColor("#16A34A" if rec.qc_status == "OK" else "#DC2626"))
+            QtGui.QBrush(QtGui.QColor(pal["status_ok"] if rec.qc_status == "OK" else pal["status_crit"]))
         )
         self.audit_table.setItem(row, 12, qc_item)
 
@@ -1073,6 +1080,44 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             else:
                 self.topo_status_lbl.setText(f"Added {added} topology rule(s).")
 
+    def _on_rule_row_double_clicked(self, row: int, col: int):
+        if col == 0:
+            return
+        self._open_edit_rule_dialog(row)
+
+    def _open_edit_rule_dialog(self, row: Optional[int] = None):
+        if row is None:
+            selected_rows = sorted({idx.row() for idx in self.rule_table.selectedIndexes()})
+            if not selected_rows:
+                QtWidgets.QMessageBox.information(
+                    self, "Edit Rule", "Select a topology rule row first (or double-click any rule row to edit)."
+                )
+                return
+            row = selected_rows[0]
+
+        if row < 0 or row >= len(self.topology_rules):
+            return
+
+        rule = self.topology_rules[row]
+        rows = self._selected_audit_records()
+        meta = {
+            r.layer_name: {
+                "geom_type": r.geom_type,
+                "category": r.geom_category,
+                "fields": [f.get("name", "") for f in (r.fields_info or []) if f.get("name")],
+            }
+            for r in rows
+        }
+        dlg = EditRuleDialog(rule, meta, self)
+        if dlg.exec() == QtWidgets.QDialog.Accepted:
+            dlg.apply_to_rule()
+            self._refresh_rule_table()
+            if 0 <= row < self.rule_table.rowCount():
+                self.rule_table.selectRow(row)
+            self.topo_status_lbl.setText(
+                f"Updated rule {rule.rule_id} ({rule.target_layer} — {rule.rule_type}, tol={rule.tolerance:.4f} m)."
+            )
+
     def _delete_selected_rule(self):
         rows = sorted({idx.row() for idx in self.rule_table.selectedIndexes()}, reverse=True)
         for r in rows:
@@ -1103,12 +1148,13 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             self.rule_table.setItem(idx, 4, QtWidgets.QTableWidgetItem(rule.reference_layer or "-"))
             self.rule_table.setItem(idx, 5, QtWidgets.QTableWidgetItem(f"{rule.tolerance:.4f}"))
 
+            pal = get_theme_palette(self)
             sev_item = QtWidgets.QTableWidgetItem(rule.severity)
             sev_item.setTextAlignment(QtCore.Qt.AlignCenter)
             if rule.severity == "CRITICAL":
-                sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#DC2626")))
+                sev_item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_crit"])))
             elif rule.severity == "WARNING":
-                sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#D97706")))
+                sev_item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_warn"])))
             self.rule_table.setItem(idx, 6, sev_item)
 
             params_txt = ", ".join(f"{k}={v}" for k, v in (rule.params or {}).items()) or "-"
@@ -1235,12 +1281,13 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
                 self.error_table.setItem(idx, 2, QtWidgets.QTableWidgetItem(fid_txt))
                 self.error_table.setItem(idx, 3, QtWidgets.QTableWidgetItem(err.rule_type))
 
+                pal = get_theme_palette(self)
                 sev_item = QtWidgets.QTableWidgetItem(err.severity)
                 sev_item.setTextAlignment(QtCore.Qt.AlignCenter)
                 if err.severity == "CRITICAL":
-                    sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#DC2626")))
+                    sev_item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_crit"])))
                 elif err.severity == "WARNING":
-                    sev_item.setForeground(QtGui.QBrush(QtGui.QColor("#D97706")))
+                    sev_item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_warn"])))
                 self.error_table.setItem(idx, 4, sev_item)
 
                 self.error_table.setItem(idx, 5, QtWidgets.QTableWidgetItem(err.geom_type))
@@ -1409,15 +1456,15 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         finally:
             self._syncing_map_selection = False
 
-    @staticmethod
-    def _style_status_item(item: QtWidgets.QTableWidgetItem, status: str):
+    def _style_status_item(self, item: QtWidgets.QTableWidgetItem, status: str):
+        pal = get_theme_palette(self)
         item.setText(status)
         if status == "FIXED":
-            item.setForeground(QtGui.QBrush(QtGui.QColor("#16A34A")))
+            item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_ok"])))
         elif status == "EXCEPTION":
-            item.setForeground(QtGui.QBrush(QtGui.QColor("#64748B")))
+            item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_exception"])))
         else:
-            item.setForeground(QtGui.QBrush(QtGui.QColor("#0F172A")))
+            item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_open"])))
 
     def _selected_error_rows(self) -> List[tuple]:
         """Return list of (row_index, TopologyError) for currently selected visible rows."""
@@ -1909,40 +1956,94 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         except Exception as exc:
             QtWidgets.QMessageBox.critical(self, "Export Error", str(exc))
 
-    def _apply_styles(self):
-        self.setStyleSheet("""
-            QFrame#headerBanner {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #0F172A, stop:1 #1E293B);
+    def changeEvent(self, event):
+        """Automatically re-apply Light/Dark theme styles when QGIS palette actually flips."""
+        super().changeEvent(event)
+        if self._applying_styles:
+            return
+        if event.type() in (
+            QtCore.QEvent.Type.PaletteChange,
+            QtCore.QEvent.Type.ApplicationPaletteChange,
+        ):
+            if hasattr(self, "audit_status_lbl"):
+                if is_dark_theme(self) != self._last_applied_dark:
+                    QtCore.QTimer.singleShot(0, self._apply_styles)
+
+    def _apply_styles(self, force: bool = False):
+        if self._applying_styles:
+            return
+        dark = is_dark_theme(self)
+        if not force and self._last_applied_dark == dark:
+            return
+        self._applying_styles = True
+        try:
+            self._last_applied_dark = dark
+            pal = get_theme_palette(self, force_dark=dark)
+            self.setStyleSheet(f"""
+            QFrame#headerBanner {{
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {pal['header_grad_start']}, stop:1 {pal['header_grad_end']});
+                border: 1px solid {pal['header_border']};
                 border-radius: 6px;
-            }
-            QLabel#appTitle { font-size: 11.5pt; font-weight: bold; color: #FFFFFF; }
-            QLabel#appSubtitle { font-size: 8pt; color: #94A3B8; }
-            QPushButton {
-                background-color: #F8FAFC; color: #0F172A;
-                border: 1px solid #CBD5E1; border-radius: 4px;
+            }}
+            QLabel#appTitle {{ font-size: 11.5pt; font-weight: bold; color: #FFFFFF; }}
+            QLabel#appSubtitle {{ font-size: 8pt; color: #94A3B8; }}
+            QPushButton {{
+                background-color: {pal['btn_bg']}; color: {pal['btn_fg']};
+                border: 1px solid {pal['btn_border']}; border-radius: 4px;
                 padding: 3px 7px; min-width: 0px; font-size: 8.5pt;
-            }
-            QPushButton:hover { background-color: #E2E8F0; border-color: #94A3B8; }
-            QPushButton:disabled { background-color: #F1F5F9; color: #94A3B8; border-color: #E2E8F0; }
-            QPushButton#headerBtn {
+            }}
+            QPushButton:hover {{ background-color: {pal['btn_hover_bg']}; border-color: {pal['btn_hover_border']}; }}
+            QPushButton:disabled {{ background-color: {pal['btn_disabled_bg']}; color: {pal['btn_disabled_fg']}; border-color: {pal['btn_disabled_border']}; }}
+            QPushButton#headerBtn {{
                 background-color: #334155; color: #F8FAFC; font-size: 8pt;
                 font-weight: bold; border: 1px solid #475569; border-radius: 4px;
                 padding: 3px 7px;
-            }
-            QPushButton#headerBtn:hover { background-color: #0284C7; border-color: #0284C7; }
-            QPushButton#primaryBtn {
+            }}
+            QPushButton#headerBtn:hover {{ background-color: #0284C7; border-color: #0284C7; }}
+            QPushButton#primaryBtn {{
                 background-color: #0284C7; color: white; font-weight: bold;
                 border: none; border-radius: 4px; padding: 3px 8px;
-            }
-            QPushButton#primaryBtn:hover { background-color: #0369A1; }
-            QPushButton#tealBtn {
+            }}
+            QPushButton#primaryBtn:hover {{ background-color: #0369A1; }}
+            QPushButton#tealBtn {{
                 background-color: #0D9488; color: white; font-weight: bold;
                 border: none; border-radius: 4px; padding: 3px 7px;
-            }
-            QPushButton#tealBtn:hover { background-color: #0F766E; }
-            QPushButton#successBtn {
+            }}
+            QPushButton#tealBtn:hover {{ background-color: #0F766E; }}
+            QPushButton#successBtn {{
                 background-color: #16A34A; color: white; font-weight: bold;
                 border: none; border-radius: 4px; padding: 3px 7px;
-            }
-            QPushButton#successBtn:hover { background-color: #15803D; }
+            }}
+            QPushButton#successBtn:hover {{ background-color: #15803D; }}
         """)
+
+            # Apply theme-aware styles to KPI stat cards
+            for card, accent_key in self._stat_cards:
+                accent = pal.get(accent_key, accent_key)
+                card.setStyleSheet(
+                    f"QFrame#statCard {{ background: {pal['card_bg']}; border: 1px solid {pal['card_border']}; "
+                    f"border-left: 3px solid {accent}; border-radius: 5px; }}"
+                )
+                card.title_label.setStyleSheet(f"font-size: 7pt; color: {pal['card_title']}; font-weight: bold;")
+                card.value_label.setStyleSheet(f"font-size: 11.5pt; color: {accent}; font-weight: bold;")
+
+            # Apply theme-aware styles to status & count labels
+            self.audit_status_lbl.setStyleSheet(f"color: {pal['muted_text']}; font-size: 8.5pt;")
+            self.err_count_lbl.setStyleSheet(f"color: {pal['subtle_text']}; font-size: 8pt;")
+            self.topo_status_lbl.setStyleSheet(f"color: {pal['muted_text']}; font-size: 8.5pt;")
+
+            # Refresh existing error table severity & status cell colors on live theme switch
+            if hasattr(self, "error_table"):
+                for r in range(self.error_table.rowCount()):
+                    sev_item = self.error_table.item(r, 4)
+                    if sev_item is not None:
+                        txt = sev_item.text()
+                        if txt == "CRITICAL":
+                            sev_item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_crit"])))
+                        elif txt == "WARNING":
+                            sev_item.setForeground(QtGui.QBrush(QtGui.QColor(pal["status_warn"])))
+                    st_item = self.error_table.item(r, 7)
+                    if st_item is not None:
+                        self._style_status_item(st_item, st_item.text())
+        finally:
+            self._applying_styles = False

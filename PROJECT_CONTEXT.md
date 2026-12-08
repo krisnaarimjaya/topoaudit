@@ -66,3 +66,21 @@ Dokumen ini menyimpan konteks pengembangan lengkap **TopoAudit** agar percakapan
 - **Dokumentasi Bilingual & Changelog**:
   - `README.md` bilingual lengkap (English + Bahasa Indonesia) berisi panduan instalasi, alur kerja *quick-start*, tabel 15 aturan + parameter lanjutan, panduan *Interactive Repair*, serta instruksi pengujian otomatis.
   - `CHANGELOG.md` dan `topoaudit/metadata.txt` siap rilis **`v2.0.0`**.
+
+### Pasca-Rilis `v2.0.1` – `v2.0.3` — Selesai
+- **`v2.0.1` (Security & Full Qt6 Compatibility)**:
+  - Lulus 100% **Bandit Security Scan** (0 Critical, 0 Warnings, 0 Info) & **Qt6 Check** di `plugins.qgis.org` (Plugin ID `7287`, `supportsQt6=True`).
+- **`v2.0.2` (PostGIS PK Safe Repair, Collapsed Invalid Delete & 2-Way Preview Sync)**:
+  - Deteksi dinamis Primary Key provider (`pkAttributeIndexes()`, mis. `smid`, `gid`, `ogc_fid`) + `ConstraintUnique` via `QgsVectorLayerUtils.createFeature()` + fallback `MAX(pk) + 1` untuk tabel PostGIS tanpa sequence.
+  - Aksi klik kanan **`Delete Invalid / Collapsed Feature`** pada `OGC_INVALID_GEOMETRY` untuk garis/poligon kolaps (panjang/luas 0).
+  - Sinkronisasi seleksi 2 arah khusus antara Tabel Error ↔ Layer Preview (`Error_Point` / `Error_Line` / `Error_Polygon`), menjaga filter `Status` dan tidak mengganggu editing layer sumber.
+- **`v2.0.3` (Auto Light/Dark Mode & In-Place Edit Topology Rule)**:
+  - Modul tema adaptif (`topoaudit/ui/theme.py`) otomatis mengikuti tema QGIS (*Default Light*, *Night Mapping*, *Blend of Gray*, OS Dark Mode) untuk DockWidget, KPI card, warna status tabel, dialog, dan 15 ilustrasi vektor `QPainter`, lengkap dengan guard *re-entrancy* `QTimer.singleShot` agar buka panel instan (~77 ms) di bawah QSS gelap tanpa freeze.
+  - Dialog **`EditRuleDialog`** (via tombol **`Edit`** atau **double-click** baris rule) untuk mengubah `Tolerance (m)`, `Severity`, `Reference Layer (B)`, dan seluruh `Advanced Parameters` di tempat tanpa hapus-tambah ulang.
+
+### Rencana Pengembangan Lanjutan (`v2.1.0` — UX QC Bertahap untuk Data Besar)
+Catatan desain untuk diskusi lanjutan guna memudahkan pengguna menjalankan QC topologi satu per satu pada dataset berskala besar:
+1. **Klik Kanan `Run Selected Rule(s) Only` + `Check All / Uncheck All`** di tabel Topology Rules (langsung eksekusi 1 atau beberapa rule terpilih tanpa harus *uncheck* belasan checkbox secara manual).
+2. **Mode *Incremental / Merge Results* (Simpan Hasil Rule Sebelumnya)**: Saat menjalankan ulang 1 rule tertentu, hanya error untuk pasangan `(Layer, Rule)` tersebut yang diganti — hasil error dan status `FIXED`/`EXCEPTION` milik rule lain tetap utuh (ditambah tombol `Clear Errors` untuk reset penuh).
+3. **Kolom Status/Progres `Result` per Rule di Tabel Topology Rules**: Menampilkan status ringkas setiap rule (`Pending`, `0 err (1.4s)`, `17 err (6m 54s)`) agar progres QC lintas banyak rule langsung terbaca.
+4. **Pintasan `Re-Run Rule` (*Verify Fix*)**: Memverifikasi ulang 1 rule tertentu setelah proses repair tanpa mengulang rule berat lainnya.

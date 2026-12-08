@@ -7,6 +7,8 @@ and detected topology errors (bold red) at any DPI with zero external assets.
 
 from qgis.PyQt import QtCore, QtGui, QtWidgets
 
+from .theme import get_theme_palette
+
 
 class RuleIllustrationWidget(QtWidgets.QWidget):
     """Vector diagram widget illustrating a topology rule's error pattern."""
@@ -15,6 +17,7 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
         super().__init__(parent)
         self._rule_code = ""
         self._category = ""
+        self._pal = get_theme_palette(self)
         self.setFixedSize(200, 124)
 
     def set_rule(self, rule_code: str, category: str = ""):
@@ -23,6 +26,9 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
         self.update()
 
     def paintEvent(self, event):
+        pal = get_theme_palette(self)
+        self._pal = pal
+
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
 
@@ -30,12 +36,12 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
 
         # Card background
         bg_rect = QtCore.QRectF(1, 1, w - 2, h - 2)
-        p.setPen(QtGui.QPen(QtGui.QColor("#CBD5E1"), 1.2))
-        p.setBrush(QtGui.QColor("#FFFFFF"))
+        p.setPen(QtGui.QPen(QtGui.QColor(pal["illus_border"]), 1.2))
+        p.setBrush(QtGui.QColor(pal["illus_bg"]))
         p.drawRoundedRect(bg_rect, 6, 6)
 
         # Subtle grid background
-        grid_pen = QtGui.QPen(QtGui.QColor("#F1F5F9"), 1.0)
+        grid_pen = QtGui.QPen(QtGui.QColor(pal["illus_grid"]), 1.0)
         p.setPen(grid_pen)
         for gx in range(20, w - 10, 20):
             p.drawLine(gx, 6, gx, h - 22)
@@ -48,7 +54,7 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
 
         # Bottom legend strip
         p.setPen(QtCore.Qt.NoPen)
-        p.setBrush(QtGui.QColor("#F8FAFC"))
+        p.setBrush(QtGui.QColor(pal["illus_footer_bg"]))
         p.drawRoundedRect(QtCore.QRectF(2, h - 22, w - 4, 20), 4, 4)
 
         font = QtGui.QFont()
@@ -57,25 +63,25 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
         p.setFont(font)
 
         # Blue dot = Feature, Red dot = Error
-        p.setBrush(QtGui.QColor("#2563EB"))
+        p.setBrush(QtGui.QColor(pal["illus_blue"]))
         p.drawEllipse(QtCore.QPointF(14, h - 12), 3.5, 3.5)
-        p.setPen(QtGui.QColor("#334155"))
+        p.setPen(QtGui.QColor(pal["illus_legend_fg"]))
         p.drawText(QtCore.QRectF(21, h - 20, 62, 16), QtCore.Qt.AlignVCenter, "Feature A")
 
         if self._rule_code.startswith("INTER_"):
             p.setPen(QtCore.Qt.NoPen)
-            p.setBrush(QtGui.QColor("#0D9488"))
+            p.setBrush(QtGui.QColor(pal["illus_teal"]))
             p.drawEllipse(QtCore.QPointF(86, h - 12), 3.5, 3.5)
-            p.setPen(QtGui.QColor("#334155"))
+            p.setPen(QtGui.QColor(pal["illus_legend_fg"]))
             p.drawText(QtCore.QRectF(93, h - 20, 44, 16), QtCore.Qt.AlignVCenter, "Ref B")
             err_x = 140
         else:
             err_x = 122
 
         p.setPen(QtCore.Qt.NoPen)
-        p.setBrush(QtGui.QColor("#DC2626"))
+        p.setBrush(QtGui.QColor(pal["illus_red"]))
         p.drawEllipse(QtCore.QPointF(err_x, h - 12), 3.5, 3.5)
-        p.setPen(QtGui.QColor("#DC2626"))
+        p.setPen(QtGui.QColor(pal["illus_red"]))
         p.drawText(QtCore.QRectF(err_x + 7, h - 20, 50, 16), QtCore.Qt.AlignVCenter, "Error")
 
         p.end()
@@ -84,28 +90,24 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
     # Helper pens / brushes
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _pen_blue(width: float = 2.2) -> QtGui.QPen:
-        return QtGui.QPen(QtGui.QColor("#2563EB"), width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+    def _pen_blue(self, width: float = 2.2) -> QtGui.QPen:
+        return QtGui.QPen(QtGui.QColor(self._pal["illus_blue"]), width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
 
-    @staticmethod
-    def _pen_teal(width: float = 2.0) -> QtGui.QPen:
-        return QtGui.QPen(QtGui.QColor("#0D9488"), width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+    def _pen_teal(self, width: float = 2.0) -> QtGui.QPen:
+        return QtGui.QPen(QtGui.QColor(self._pal["illus_teal"]), width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
 
-    @staticmethod
-    def _pen_red(width: float = 2.8) -> QtGui.QPen:
-        return QtGui.QPen(QtGui.QColor("#DC2626"), width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
+    def _pen_red(self, width: float = 2.8) -> QtGui.QPen:
+        return QtGui.QPen(QtGui.QColor(self._pal["illus_red"]), width, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin)
 
-    @staticmethod
-    def _draw_error_dot(p: QtGui.QPainter, x: float, y: float, r: float = 5.0):
-        p.setPen(QtGui.QPen(QtGui.QColor("#FFFFFF"), 1.6))
-        p.setBrush(QtGui.QColor("#DC2626"))
+    def _draw_error_dot(self, p: QtGui.QPainter, x: float, y: float, r: float = 5.0):
+        p.setPen(QtGui.QPen(QtGui.QColor(self._pal["illus_dot_outline"]), 1.6))
+        p.setBrush(QtGui.QColor(self._pal["illus_red"]))
         p.drawEllipse(QtCore.QPointF(x, y), r, r)
 
-    @staticmethod
-    def _draw_node_dot(p: QtGui.QPainter, x: float, y: float, r: float = 3.2, color: str = "#1E40AF"):
-        p.setPen(QtGui.QPen(QtGui.QColor("#FFFFFF"), 1.0))
-        p.setBrush(QtGui.QColor(color))
+    def _draw_node_dot(self, p: QtGui.QPainter, x: float, y: float, r: float = 3.2, color: str = ""):
+        dot_color = color if color else self._pal["illus_blue_dark"]
+        p.setPen(QtGui.QPen(QtGui.QColor(self._pal["illus_dot_outline"]), 1.0))
+        p.setBrush(QtGui.QColor(dot_color))
         p.drawEllipse(QtCore.QPointF(x, y), r, r)
 
     # ------------------------------------------------------------------
@@ -234,7 +236,7 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
         font.setPointSize(7)
         font.setBold(True)
         p.setFont(font)
-        p.setPen(QtGui.QColor("#B91C1C"))
+        p.setPen(QtGui.QColor(self._pal["illus_red_text"]))
         p.drawText(QtCore.QRectF(26, 70, 52, 16), QtCore.Qt.AlignCenter, "Part 1")
         p.drawText(QtCore.QRectF(122, 70, 52, 16), QtCore.Qt.AlignCenter, "Part 2")
 
@@ -333,5 +335,5 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
         font.setPointSize(8)
         font.setBold(True)
         p.setFont(font)
-        p.setPen(QtGui.QColor("#1E40AF"))
+        p.setPen(QtGui.QColor(self._pal["illus_blue_dark"]))
         p.drawText(QtCore.QRectF(46, 22, 108, 60), QtCore.Qt.AlignCenter, self._category or "TOPOLOGY")
