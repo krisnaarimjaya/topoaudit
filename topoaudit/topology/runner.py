@@ -129,6 +129,15 @@ def run_topology_validation(
                     f"after {dt_err:.2f}s: {exc}",
                     exc=exc,
                 )
+                rule_timings.append({
+                    "source": src.source_name,
+                    "layer": rule.target_layer,
+                    "rule_type": rule.rule_type,
+                    "features": feat_cnt,
+                    "errors": 0,
+                    "duration_sec": round(dt_err, 3),
+                    "status": "FAILED",
+                })
                 if on_log:
                     on_log(f"Error validating {rule.target_layer} ({rule.rule_type}): {exc}")
                 continue

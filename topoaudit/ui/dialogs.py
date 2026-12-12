@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from qgis.PyQt import QtCore, QtGui, QtWidgets
 
+from ..core.crs_utils import MEASUREMENT_CRS_PRESETS
 from ..core.models import TopologyRule
 from ..topology import RuleRegistry
 from ..topology.base_rule import RuleMetadata
@@ -619,6 +620,27 @@ class AddRuleDialog(QtWidgets.QDialog):
                 )
                 self.params_layout.addWidget(lbl, row, col_base)
                 self.params_layout.addWidget(combo, row, col_base + 1)
+            elif spec.param_type == "crs_choice":
+                lbl = QtWidgets.QLabel(f"{spec.label}:")
+                lbl.setToolTip(spec.tooltip)
+                combo = QtWidgets.QComboBox()
+                combo.setEditable(True)
+                for crs_code, crs_label in MEASUREMENT_CRS_PRESETS:
+                    combo.addItem(crs_label, crs_code)
+                cur_str = str(current_val or spec.default).strip()
+                cidx = combo.findData(cur_str)
+                if cidx >= 0:
+                    combo.setCurrentIndex(cidx)
+                elif cur_str:
+                    combo.setCurrentText(cur_str)
+                combo.setToolTip(spec.tooltip)
+                combo.currentTextChanged.connect(
+                    lambda txt, code=meta.code, s=spec: self._set_rule_param(
+                        code, s, txt.split("—")[0].split(" - ")[0].strip() or str(s.default)
+                    )
+                )
+                self.params_layout.addWidget(lbl, row, col_base)
+                self.params_layout.addWidget(combo, row, col_base + 1)
             else:
                 lbl = QtWidgets.QLabel(f"{spec.label}:")
                 lbl.setToolTip(spec.tooltip)
@@ -1157,6 +1179,27 @@ class EditRuleDialog(QtWidgets.QDialog):
                     combo.setToolTip(spec.tooltip)
                     combo.currentTextChanged.connect(
                         lambda txt, s=spec: self._set_param(s, "" if txt.strip() == "(None)" else txt.strip())
+                    )
+                    params_lay.addWidget(lbl, row, col_base)
+                    params_lay.addWidget(combo, row, col_base + 1)
+                elif spec.param_type == "crs_choice":
+                    lbl = QtWidgets.QLabel(f"{spec.label}:")
+                    lbl.setToolTip(spec.tooltip)
+                    combo = QtWidgets.QComboBox()
+                    combo.setEditable(True)
+                    for crs_code, crs_label in MEASUREMENT_CRS_PRESETS:
+                        combo.addItem(crs_label, crs_code)
+                    cur_str = str(current_val or spec.default).strip()
+                    cidx = combo.findData(cur_str)
+                    if cidx >= 0:
+                        combo.setCurrentIndex(cidx)
+                    elif cur_str:
+                        combo.setCurrentText(cur_str)
+                    combo.setToolTip(spec.tooltip)
+                    combo.currentTextChanged.connect(
+                        lambda txt, s=spec: self._set_param(
+                            s, txt.split("—")[0].split(" - ")[0].strip() or str(s.default)
+                        )
                     )
                     params_lay.addWidget(lbl, row, col_base)
                     params_lay.addWidget(combo, row, col_base + 1)

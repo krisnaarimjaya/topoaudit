@@ -84,6 +84,16 @@ RULE_FIX_ACTIONS: Dict[str, List[FixAction]] = {
         FixAction("fix_subtract_line_a", "Subtract Overlap from Line A", "Remove overlapping segment from FID A (FID B stays intact)"),
         FixAction("fix_subtract_line_b", "Subtract Overlap from Line B", "Remove overlapping segment from FID B (FID A stays intact)"),
     ],
+    "MIN_LINE_LENGTH": [
+        FixAction("fix_delete_short_line", "Delete Short Line Feature", "Remove line feature below minimum length threshold"),
+    ],
+    "MIN_POLYGON_AREA": [
+        FixAction("fix_merge_into_neighbor", "Merge Small Polygon into Largest Adjacent Neighbor", "Combine sliver/small polygon into its largest touching neighbor and remove the sliver"),
+        FixAction("fix_delete_small_polygon", "Delete Small Polygon Feature", "Remove polygon feature below minimum MMU area threshold"),
+    ],
+    "MIN_VERTEX_ANGLE": [
+        FixAction("fix_remove_spike_vertex", "Remove Sharp Spike Vertex", "Delete the sharp bend vertex at the flagged coordinate while keeping the rest of the geometry intact"),
+    ],
 }
 
 
@@ -595,6 +605,72 @@ def _apply_single_fix_in_edit_buffer(
             return False, "Could not split lines at the intersection point."
         return True, f"Split {split_count} line feature(s) at intersection (FID {fid_a} & FID {fid_b})."
 
+    if action_id in ("fix_delete_short_line", "fix_delete_small_polygon"):
+        if fid_a is None:
+            return False, "Invalid feature ID."
+        ok = layer.deleteFeature(fid_a)
+        label = "short line" if action_id == "fix_delete_short_line" else "small polygon"
+        return ok, f"Deleted {label} FID {fid_a}." if ok else f"Failed deleting FID {fid_a}."
+
+    if action_id == "fix_merge_into_neighbor":
+        if fid_a is None:
+            return False, "Invalid feature ID."
+        feat = layer.getFeature(fid_a)
+        if not feat.isValid():
+            return False, f"FID {fid_a} not found."
+        geom_a = drop_zm(feat.geometry())
+        if geom_a.isEmpty():
+            return False, f"FID {fid_a} has empty geometry."
+
+        req = QgsFeatureRequest().setFilterRect(geom_a.boundingBox()).setSubsetOfAttributes([])
+        best_neighbor = None
+        best_area = -1.0
+        for cand in layer.getFeatures(req):
+            if cand.id() == fid_a:
+                continue
+            cg = drop_zm(cand.geometry())
+            if cg.isEmpty() or not geom_a.intersects(cg):
+                continue
+            c_area = cg.area()
+            if c_area > best_area:
+                best_area = c_area
+                best_neighbor = (cand.id(), cg)
+
+        if best_neighbor is None:
+            return False, f"No adjacent touching polygon found for FID {fid_a}. Use 'Delete Small Polygon Feature' instead."
+
+        nbr_fid, nbr_geom = best_neighbor
+        merged = nbr_geom.combine(geom_a)
+        coerced = _coerce_geom_for_layer(merged, layer)
+        if coerced.isEmpty():
+            return False, f"Failed merging FID {fid_a} into neighbor FID {nbr_fid}."
+        ok1 = layer.changeGeometry(nbr_fid, coerced)
+        ok2 = layer.deleteFeature(fid_a) if ok1 else False
+        return (ok1 and ok2), f"Merged small polygon FID {fid_a} into adjacent neighbor FID {nbr_fid}."
+
+    if action_id == "fix_remove_spike_vertex":
+        if fid_a is None:
+            return False, "Invalid feature ID."
+        feat = layer.getFeature(fid_a)
+        if not feat.isValid():
+            return False, f"FID {fid_a} not found."
+        err_pt = _error_point_xy(err)
+        if err_pt is None:
+            return False, "Missing spike vertex coordinate."
+        geom_2d = drop_zm(feat.geometry())
+        if geom_2d.isEmpty():
+            return False, f"FID {fid_a} has empty geometry."
+        _, vtx_idx, _, _, _ = geom_2d.closestVertex(err_pt)
+        if vtx_idx < 0:
+            return False, f"Could not locate sharp vertex on FID {fid_a}."
+        if not geom_2d.deleteVertex(vtx_idx):
+            return False, f"Could not remove sharp vertex on FID {fid_a} (minimum vertex count reached)."
+        coerced = _coerce_geom_for_layer(geom_2d, layer)
+        if coerced.isEmpty():
+            return False, f"Geometry of FID {fid_a} became empty after removing spike vertex."
+        ok = layer.changeGeometry(fid_a, coerced)
+        return ok, f"Removed sharp spike vertex on FID {fid_a}."
+
     return False, f"Unsupported repair action: {action_id}"
 
 
@@ -609,6 +685,9 @@ FEATURE_WIDE_ACTIONS = {
     "fix_explode_singlepart",
     "fix_delete_empty",
     "fix_delete_overshoot",
+    "fix_delete_short_line",
+    "fix_delete_small_polygon",
+    "fix_merge_into_neighbor",
 }
 
 

@@ -3,10 +3,10 @@ name=TopoAudit
 qgisMinimumVersion=3.22
 qgisMaximumVersion=3.99
 description=Multi-format Spatial Data Auditor, High-Performance Topology Validator & Interactive Repair Tool for QGIS.
-version=2.0.3
+version=2.1.0
 author=krisnaarimjaya
 email=krisnaarimjaya@gmail.com
-about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, and active QGIS project layers) and high-performance topology quality control. Includes 15 topology rules with vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters (undershoot radius, overshoot threshold, attribute-aware pseudo nodes, sliver gap area, grade-separated crossings), Undo-safe right-click interactive repair with hover-highlight, multi-threaded adaptive-subdivide engine tested on 1.57M+ polygons, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
+about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, PostGIS, and active QGIS project layers) and high-performance topology quality control. Includes 19 topology & geometry morphology rules with vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters, in-place rule editing, incremental big-data QC workflow (Run Selected Rule Only, Keep/Merge Results, per-rule Result badges), Undo-safe right-click interactive repair with hover-highlight, automatic Light/Dark mode, multi-threaded adaptive-subdivide engine tested on 1.57M+ polygons, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
 tracker=https://github.com/krisnaarimjaya/topoaudit/issues
 repository=https://github.com/krisnaarimjaya/topoaudit
 homepage=https://github.com/krisnaarimjaya/topoaudit
@@ -17,7 +17,12 @@ experimental=False
 deprecated=False
 supportsQt6=True
 hasProcessingProvider=no
-changelog=2.0.3:
+changelog=2.1.0:
+  - Added 4 PyQGIS Native Geometry Morphology & Dimension QC rules (now 19 built-in rules) with vector QPainter illustrations and Undo-safe interactive repairs: MIN_LINE_LENGTH, MIN_POLYGON_AREA (MMU + Merge into Largest Adjacent Neighbor), MIN_VERTEX_ANGLE (sharp spike detector + Remove Spike Vertex), and MIN_FEATURE_SPACING (parallel/cluster proximity with optional same_attribute_field).
+  - Added configurable Measurement CRS on MIN_LINE_LENGTH and MIN_POLYGON_AREA (ELLIPSOIDAL Geodesic default, ESRI:54034 World Cylindrical Equal Area, ESRI:54002 Equidistant, EPSG:6933, EPSG:3035, EPSG:5070, AUTO_UTM, LAYER_CRS, or any custom EPSG:/ESRI: code).
+  - Added Big Data Incremental QC UX: right-click 'Run This Rule Only' / 'Run Selected Rule(s) Only', 'Check All' / 'Uncheck All', per-rule 'Result' status & timing column, 'Keep' (Incremental Merge Results), 'Clear Errors', and 'Selected' filter synced live with Error_Point/Error_Line/Error_Polygon selections.
+  - Optimized Error Table filtering & Interactive Repair for 300,000+ errors (~120 ms single-pass filter + incremental preview marker removal without rebuilding layers), added automatic UTM detection for Undefined (EPSG:0) geographic layers, and merged duplicate changeEvent in dock_widget.py (0 Flake8/Bandit/Qt6 issues).
+  2.0.3:
   - Added automatic Dual Mode (Light & Dark Mode) UI theme support across the DockWidget, KPI cards, error status/severity cells, Add/Edit Rule dialogs, MultiSelectFieldButton, and all 15 vector QPainter rule illustrations — automatically adapting to QGIS Light, Night Mapping, and Blend of Gray themes with live PaletteChange updates.
   - Added in-place Edit Topology Rule dialog (via Edit button or double-clicking any rule row) to modify Tolerance, Severity, Reference Layer (B), and dynamic Advanced Parameters without deleting and re-adding rules.
   2.0.2:

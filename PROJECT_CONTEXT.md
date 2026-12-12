@@ -78,9 +78,31 @@ Dokumen ini menyimpan konteks pengembangan lengkap **TopoAudit** agar percakapan
   - Modul tema adaptif (`topoaudit/ui/theme.py`) otomatis mengikuti tema QGIS (*Default Light*, *Night Mapping*, *Blend of Gray*, OS Dark Mode) untuk DockWidget, KPI card, warna status tabel, dialog, dan 15 ilustrasi vektor `QPainter`, lengkap dengan guard *re-entrancy* `QTimer.singleShot` agar buka panel instan (~77 ms) di bawah QSS gelap tanpa freeze.
   - Dialog **`EditRuleDialog`** (via tombol **`Edit`** atau **double-click** baris rule) untuk mengubah `Tolerance (m)`, `Severity`, `Reference Layer (B)`, dan seluruh `Advanced Parameters` di tempat tanpa hapus-tambah ulang.
 
-### Rencana Pengembangan Lanjutan (`v2.1.0` — UX QC Bertahap untuk Data Besar)
-Catatan desain untuk diskusi lanjutan guna memudahkan pengguna menjalankan QC topologi satu per satu pada dataset berskala besar:
-1. **Klik Kanan `Run Selected Rule(s) Only` + `Check All / Uncheck All`** di tabel Topology Rules (langsung eksekusi 1 atau beberapa rule terpilih tanpa harus *uncheck* belasan checkbox secara manual).
-2. **Mode *Incremental / Merge Results* (Simpan Hasil Rule Sebelumnya)**: Saat menjalankan ulang 1 rule tertentu, hanya error untuk pasangan `(Layer, Rule)` tersebut yang diganti — hasil error dan status `FIXED`/`EXCEPTION` milik rule lain tetap utuh (ditambah tombol `Clear Errors` untuk reset penuh).
-3. **Kolom Status/Progres `Result` per Rule di Tabel Topology Rules**: Menampilkan status ringkas setiap rule (`Pending`, `0 err (1.4s)`, `17 err (6m 54s)`) agar progres QC lintas banyak rule langsung terbaca.
-4. **Pintasan `Re-Run Rule` (*Verify Fix*)**: Memverifikasi ulang 1 rule tertentu setelah proses repair tanpa mengulang rule berat lainnya.
+### Roadmap Pengembangan Bertahap (`v2.1.0` – `v2.3.0`)
+Setiap rilis dirancang fokus, teruji otomatis di PyQGIS, bebas temuan Bandit/Qt6, dan tetap 100% *vendor-neutral* sekaligus menjawab kebutuhan nyata formulir QC Peta Dasar/RBI.
+
+#### 1. `v2.1.0` — Selesai: UX QC Bertahap (Big Data) & Aturan Morfologi Geometri (*Kelompok A*)
+- **UX QC Bertahap untuk Data Besar**:
+  1. **Klik Kanan `Run Selected Rule(s) Only` + `Check All / Uncheck All`** di tabel Topology Rules (eksekusi 1 atau beberapa rule terpilih tanpa harus *uncheck* belasan checkbox manual).
+  2. **Mode *Incremental / Merge Results***: Saat menjalankan ulang 1 rule tertentu, hanya error untuk pasangan `(Layer, Rule)` tersebut yang diperbarui — hasil error dan status `FIXED`/`EXCEPTION` milik rule lain tetap utuh (disertai tombol `Clear Errors`).
+  3. **Kolom Status/Progres `Result` per Rule**: Menampilkan ringkasan status & durasi eksekusi setiap rule (`Pending`, `0 err (1.4s)`, `17 err (6m 54s)`).
+  4. **Pintasan `Re-Run Rule` (*Verify Fix*)**: Memverifikasi ulang 1 rule setelah repair tanpa mengulang rule berat lainnya.
+- **Kelompok A — 4 Aturan Morfologi & Dimensi Geometri (Single-Layer, PyQGIS Native + Ilustrasi Vektor)**:
+  1. **`MIN_LINE_LENGTH`**: Deteksi segmen garis di bawah panjang minimum (`min_length` dalam meter, opsional pengecualian batas AOI) — menjawab QC panjang minimum garis pantai, kontur, jaringan sungai, dan jalan/KA.
+  2. **`MIN_POLYGON_AREA`**: Deteksi poligon di bawah luas minimum / MMU (`min_area` dalam m²) — menjawab QC MMU pulau kecil, tubuh air darat, dan pulau di darat.
+  3. **`MIN_VERTEX_ANGLE`**: Deteksi sudut lancip / *spike* pada garis/poligon (`min_angle_deg`, mis. `< 60°`) — menjawab QC sudut tajam garis pantai.
+  4. **`MIN_FEATURE_SPACING`**: Deteksi fitur paralel/kluster yang berjarak kurang dari ambang minimum (`min_distance` dalam meter) — menjawab QC agregasi kluster tambak/kolam/rawa dan kolaps jalan/rel paralel.
+
+#### 2. `v2.2.0` — Aturan Topologi Inter-Layer Lanjutan (*Kelompok B*)
+- **5 Aturan Relasi Spasial Lintas Layer (PyQGIS Native + Ilustrasi Vektor)**:
+  1. **`INTER_LINE_MUST_NOT_INTERSECT_POLYGON`**: Garis harus *disjoint* penuh dari poligon referensi (menangkap garis yang memotong batas maupun yang seluruhnya berada di dalam poligon, mis. kontur vs perairan tergenang).
+  2. **`INTER_LINE_MUST_BE_COVERED_BY_POLYGON`**: Garis harus berada sepenuhnya di dalam poligon referensi (mis. jaringan perairan dalam tubuh air darat, jaringan jalan/KA dalam poligon badan jalan/rel).
+  3. **`INTER_LINE_MAX_CROSSINGS`**: Membatasi jumlah perpotongan maksimum antar dua fitur garis (`max_crossings`, mis. kontur tidak boleh memotong sungai yang sama > 1 kali).
+  4. **`INTER_POLYGON_MATCH` / `INTER_POLYGON_DISJOINT`**: Validasi kecocokan geometri poligon lintas layer (termasuk parameter rasio overlap minimum `%`) serta larangan poligon tertentu berada di dalam poligon referensi (mis. tubuh air darat PL vs Perairan, PL non-laut vs Pulau Laut).
+  5. **`INTER_POINT_MUST_COINCIDE_POINT`**: Titik pada Layer A harus berimpit tepat (dalam toleransi) dengan titik pada Layer B (mis. titik relief gunung/bukit vs titik tinggi, atau pergeseran titik hasil generalisasi).
+
+#### 3. `v2.3.0` — Validasi Generalisasi & Audit Skema/Domain (*Kelompok C & D*)
+- **Kelompok C — Validasi Pergeseran Geometri (`INTER_MAX_DISPLACEMENT`)**:
+  - Menghitung pergeseran maksimum (Hausdorff / jarak vertex) antara geometri hasil simplifikasi/generalisasi terhadap layer sumber (mis. toleransi `0 m` untuk titik, `≤ 15 m` untuk kontur/jalan/KA, serta estimasi indikatif CE90).
+- **Kelompok D — Audit Skema & Domain Atribut (Peningkatan Tab 1 Data Audit)**:
+  - **Schema & Domain Validator**: Komparasi struktur layer/field terhadap template skema JSON/GPKG, deteksi otomatis atribut `NULL`/kosong (mis. `FCODE`), validasi daftar nilai domain, serta validasi kelipatan nilai numerik (mis. interval kontur selang 20 m & indeks 100 m).

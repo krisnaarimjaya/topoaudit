@@ -12,6 +12,7 @@ from . import rules_polygon  # noqa: F401
 from . import rules_line  # noqa: F401
 from . import rules_point  # noqa: F401
 from . import rules_interlayer  # noqa: F401
+from . import rules_morphology  # noqa: F401
 
 __all__ = [
     "BaseTopologyRule",

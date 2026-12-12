@@ -2,6 +2,28 @@
 
 All notable changes to **TopoAudit** are documented in this file.
 
+## [2.1.0] — 2026-12-12
+
+### Added
+- **4 Geometry Morphology & Dimension QC Rules (Now 19 Built-In Rules)** (`topology/rules_morphology.py`, `ui/rule_illustrations.py`, `topology/fixer.py`):
+  - **`MIN_LINE_LENGTH`**: Flags line features (or individual multipart segments) shorter than `min_length` (m) with configurable **`Measurement CRS`** (`ELLIPSOIDAL` Geodesic default, `ESRI:54002` Equidistant, `AUTO_UTM`, `LAYER_CRS`, or any custom `EPSG:/ESRI:` code); includes Undo-safe **`Delete Short Line Feature`** repair.
+  - **`MIN_POLYGON_AREA`**: Flags polygons (or parts) below the Minimum Mapping Unit `min_area` (m²) with configurable **`Measurement CRS`** (`ELLIPSOIDAL` Geodesic default, `ESRI:54034` World Cylindrical Equal Area, `EPSG:6933`, `EPSG:3035`, `EPSG:5070`, `AUTO_UTM`, `LAYER_CRS`, or any custom `EPSG:/ESRI:` code); includes Undo-safe **`Merge Small Polygon into Largest Adjacent Neighbor`** and **`Delete Small Polygon Feature`** repairs.
+  - **`MIN_VERTEX_ANGLE`**: Flags sharp bend / spike vertices with interior angle strictly below `min_angle_deg` (°) on both lines and closed polygon rings; includes Undo-safe **`Remove Sharp Spike Vertex`** repair.
+  - **`MIN_FEATURE_SPACING`**: Multi-threaded C++ R-tree proximity check flagging distinct feature pairs with edge-to-edge distance `0 < d < min_distance` (m), with optional `same_attribute_field` filter and exact `shortestLine` connector geometry.
+  - Crisp theme-aware `QPainter` vector illustrations for all 4 new rules.
+- **Big Data Incremental QC Workflow** (`ui/dock_widget.py`):
+  - Added **`Result`** column on the Topology Rules table showing per-rule status, error count, and execution time (`Pending`, `0 err (1.2s)`, `17 err (6m 54s)`, `Stopped`).
+  - Added right-click context menu on Topology Rules table: **`Run This Rule Only`** / **`Run Selected Rule(s) Only`**, **`Edit Rule...`**, **`Check Only Selected`**, **`Check All Rules`**, **`Uncheck All Rules`**, and **`Delete Selected Rule(s)`**.
+  - Added **`Keep`** (Incremental / Merge Results) mode: re-running a rule replaces only that rule's errors while preserving existing errors and `FIXED`/`EXCEPTION` statuses from other rules, paired with a one-click **`Clear Errors`** button.
+  - Added **`Selected`** ("Show Selected Only") filter checkbox on the Error Table that automatically narrows the table to only the currently selected error rows (and live-updates whenever the user selects markers on `Error_Point` / `Error_Line` / `Error_Polygon`).
+- **300,000+ Error Performance Optimization** (`ui/dock_widget.py`, `ui/map_preview.py`):
+  - Rewrote 5-way cascading filter into a single-pass facet counter with bounded 5,000-row table rendering (filtering 300,000 errors in ~120 ms while retaining 100% of errors for exact counts, Map Canvas selection sync, and lossless GPKG/Excel/CSV export).
+  - Added incremental `remove_error_features()` on `MapPreviewManager` so Interactive Repair and Mark Exception remove only the resolved marker(s) in milliseconds without rebuilding 200k+ preview geometries.
+
+### Fixed
+- Automatically detect geographic lon/lat coordinates on `Undefined` (EPSG:0) layers in `core/crs_utils.py` so metric tolerances/distances transform on-the-fly to local UTM instead of being treated as degrees.
+- Merged duplicate `changeEvent()` definitions in `ui/dock_widget.py` into a single Qt6-safe handler (eliminating Flake8 `F811`).
+
 ## [2.0.3] — 2026-12-08
 
 ### Added & Improved

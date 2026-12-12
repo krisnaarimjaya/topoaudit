@@ -327,6 +327,91 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
         self._draw_error_dot(p, 56, 57, 5.0)
         self._draw_error_dot(p, 148, 44, 5.0)
 
+    # ------------------------------------------------------------------
+    # Morphology & Dimension Rules
+    # ------------------------------------------------------------------
+
+    def _draw_min_line_length(self, p: QtGui.QPainter, w: int, h: int):
+        # Normal long line in blue
+        p.setPen(self._pen_blue(2.4))
+        p.drawLine(24, 34, 174, 34)
+        self._draw_node_dot(p, 24, 34, 3.0)
+        self._draw_node_dot(p, 174, 34, 3.0)
+
+        # Short line below threshold in bold red with bracket/label
+        p.setPen(self._pen_red(3.2))
+        p.drawLine(84, 68, 114, 68)
+        self._draw_error_dot(p, 84, 68, 3.8)
+        self._draw_error_dot(p, 114, 68, 3.8)
+        font = QtGui.QFont()
+        font.setPointSize(7)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_red_text"]))
+        p.drawText(QtCore.QRectF(62, 74, 76, 16), QtCore.Qt.AlignCenter, "< min L")
+
+    def _draw_min_polygon_area(self, p: QtGui.QPainter, w: int, h: int):
+        # Normal large polygon in blue
+        big = QtCore.QRectF(24, 20, 96, 66)
+        p.setPen(self._pen_blue(2.0))
+        p.setBrush(QtGui.QColor(37, 99, 235, 38))
+        p.drawRect(big)
+
+        # Tiny sliver/island polygon below MMU in red
+        small = QtCore.QRectF(142, 42, 24, 20)
+        p.setPen(self._pen_red(2.2))
+        p.setBrush(QtGui.QColor(220, 38, 38, 110))
+        p.drawRect(small)
+        font = QtGui.QFont()
+        font.setPointSize(7)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_red_text"]))
+        p.drawText(QtCore.QRectF(126, 66, 56, 16), QtCore.Qt.AlignCenter, "< MMU")
+
+    def _draw_min_vertex_angle(self, p: QtGui.QPainter, w: int, h: int):
+        # Polyline with a sharp acute spike (< 60 deg)
+        pts = [
+            QtCore.QPointF(24, 74),
+            QtCore.QPointF(80, 68),
+            QtCore.QPointF(112, 20),
+            QtCore.QPointF(108, 70),
+            QtCore.QPointF(176, 64),
+        ]
+        p.setPen(self._pen_blue(2.4))
+        for i in range(len(pts) - 1):
+            p.drawLine(pts[i], pts[i + 1])
+        # Highlight sharp vertex & angle arc
+        p.setPen(self._pen_red(2.0))
+        p.setBrush(QtGui.QColor(220, 38, 38, 65))
+        p.drawPie(QtCore.QRectF(96, 8, 32, 32), 235 * 16, 40 * 16)
+        self._draw_error_dot(p, 112, 20, 4.8)
+        font = QtGui.QFont()
+        font.setPointSize(7)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_red_text"]))
+        p.drawText(QtCore.QRectF(120, 14, 54, 16), QtCore.Qt.AlignLeft, "< 60°")
+
+    def _draw_min_feature_spacing(self, p: QtGui.QPainter, w: int, h: int):
+        # Two parallel lines too close together
+        p.setPen(self._pen_blue(2.4))
+        p.drawLine(28, 38, 172, 38)
+        p.drawLine(28, 62, 172, 62)
+
+        # Red shortest-distance connector
+        dash = QtGui.QPen(QtGui.QColor(self._pal["illus_red"]), 2.0, QtCore.Qt.DashLine)
+        p.setPen(dash)
+        p.drawLine(100, 38, 100, 62)
+        self._draw_error_dot(p, 100, 38, 3.6)
+        self._draw_error_dot(p, 100, 62, 3.6)
+        font = QtGui.QFont()
+        font.setPointSize(7)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_red_text"]))
+        p.drawText(QtCore.QRectF(108, 42, 60, 16), QtCore.Qt.AlignLeft, "< d min")
+
     def _draw_default(self, p: QtGui.QPainter, w: int, h: int):
         p.setPen(self._pen_blue(2.0))
         p.setBrush(QtGui.QColor(37, 99, 235, 30))

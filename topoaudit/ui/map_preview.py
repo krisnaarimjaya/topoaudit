@@ -89,6 +89,48 @@ class MapPreviewManager:
 
         return len(mem_layers)
 
+    def remove_error_features(self, resolved_errors: List[TopologyError]) -> None:
+        """
+        Incrementally delete only the newly resolved (FIXED / EXCEPTION) markers from
+        existing preview memory layers in O(N) without rebuilding 200k+ WKT features.
+        """
+        if not resolved_errors:
+            return
+        project = QgsProject.instance()
+        if not project:
+            return
+
+        target_keys = {
+            (
+                e.layer_name,
+                e.rule_type,
+                str(e.feature_id),
+                str(e.ref_feature_id) if e.ref_feature_id is not None else "",
+            )
+            for e in resolved_errors
+        }
+        changed_any = False
+        for lyr in project.mapLayers().values():
+            if not isinstance(lyr, QgsVectorLayer) or not lyr.customProperty("topoaudit_error_layer"):
+                continue
+            del_ids = []
+            for feat in lyr.getFeatures():
+                fkey = (
+                    str(feat["layer_name"] or ""),
+                    str(feat["rule_type"] or ""),
+                    str(feat["fid_a"] or ""),
+                    str(feat["fid_b"] or ""),
+                )
+                if fkey in target_keys:
+                    del_ids.append(feat.id())
+            if del_ids:
+                lyr.dataProvider().deleteFeatures(del_ids)
+                lyr.updateExtents()
+                lyr.triggerRepaint()
+                changed_any = True
+        if changed_any and self.iface and self.iface.mapCanvas():
+            self.iface.mapCanvas().refresh()
+
     def select_error_feature(self, error: TopologyError) -> None:
         """Highlight the matching feature on TopoAudit preview error layers (Table -> Map sync)."""
         project = QgsProject.instance()

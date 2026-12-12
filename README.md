@@ -1,4 +1,4 @@
-# TopoAudit v2.0.0 — QGIS Plugin
+# TopoAudit v2.1.0 — QGIS Plugin
 
 > **Multi-Format Spatial Data Auditor, High-Performance Topology Validator & Interactive Repair Tool for QGIS**
 >
@@ -15,54 +15,54 @@
    - One-click **Load to Map** button & right-click context menu to add audited layers directly into QGIS.
    - Export audit reports to **Excel (`.xlsx`)** and **CSV (`.csv`)**.
 
-2. **15 PyQGIS Native Topology Rules & Advanced Parameters (Tab 2)**:
-   - Zero external geometry library dependencies (`QgsSpatialIndex`, `QgsGeometryEngine`, GEOS C++).
-   - Automatic on-the-fly UTM metric projection for geographic CRS (including custom compound geographic CRS such as `GCS_SRGI2013` / `EPSG:9469`), while preserving the **original CRS** in all error outputs.
-   - **Multi-Threaded Parallel Engine** (up to 16 worker threads) + **Adaptive Subdivide** (`>1,024` vertices → `≤512`-vertex tiles) + **C++ Fast-Paths** — tested on **1,578,279 1:5,000 land-cover polygons** (`MUST_NOT_OVERLAP` completed in **6 min 54 s** / ~3,812 polygons/sec).
+2. **19 PyQGIS Native Topology & Morphology Rules + Advanced Parameters (Tab 2)**:
+   - Zero external geometry library dependencies (`QgsSpatialIndex`, `QgsGeometryEngine`, `QgsDistanceArea`, GEOS C++).
+   - Automatic on-the-fly UTM metric projection for geographic CRS (including custom compound geographic CRS such as `GCS_SRGI2013` / `EPSG:9469` and `Undefined` / EPSG:0 geographic layers), plus configurable **`Measurement CRS`** (`ELLIPSOIDAL` Geodesic, `ESRI:54034` Equal Area, `ESRI:54002` Equidistant, `EPSG:6933`, `EPSG:3035`, `EPSG:5070`, `AUTO_UTM`, `LAYER_CRS`, or any custom `EPSG:/ESRI:` code) while preserving the **original CRS** in all error outputs.
+   - **Multi-Threaded Parallel Engine** (up to 16 worker threads) + **Adaptive Subdivide** (`>1,024` vertices → `≤512`-vertex tiles) + **C++ Fast-Paths** — tested on **1,578,279 1:5,000 land-cover polygons** (`MUST_NOT_OVERLAP` completed in **6 min 54 s** / ~3,812 polygons/sec) and **300,000+ errors** (instant ~120 ms table filtering).
 
    | Category | Rule Code | Advanced Parameters |
    | :--- | :--- | :--- |
    | **General** | `OGC_VALIDITY` | — |
    | **General** | `MUST_BE_SINGLE_PART` | — |
    | **General** | `DUPLICATE_VERTICES` | `max_errors` |
+   | **General** | `MIN_VERTEX_ANGLE` | `min_angle_deg` (°) |
+   | **General** | `MIN_FEATURE_SPACING` | `min_distance` (m), `same_attribute_field` |
    | **Polygon** | `MUST_NOT_OVERLAP` | `min_overlap_area` (m²) |
    | **Polygon** | `POLYGON_GAPS` | `max_gap_area` (m²), `include_outer_boundary` |
+   | **Polygon** | `MIN_POLYGON_AREA` | `min_area` (m² MMU), `measurement_crs`, `check_per_part` |
    | **Line** | `MUST_NOT_HAVE_DANGLES` | `search_radius` (m, undershoot), `max_overshoot` (m) |
    | **Line** | `LINE_MUST_NOT_HAVE_PSEUDO_NODES` | `attribute_fields` (multi-select dropdown), `ignore_closed_loops` |
    | **Line** | `LINE_MUST_NOT_INTERSECT` | `include_touch_interior`, `z_level_field` |
    | **Line** | `LINE_MUST_NOT_OVERLAP` | `min_overlap_length` (m) |
    | **Line** | `MUST_NOT_SELF_INTERSECT` | — |
    | **Line** | `LINE_MUST_NOT_SELF_OVERLAP` | — |
+   | **Line** | `MIN_LINE_LENGTH` | `min_length` (m), `measurement_crs`, `check_per_part` |
    | **Point** | `POINT_DUPLICATES` | `same_attribute_field` |
    | **Inter-Layer** | `INTER_POINT_IN_POLYGON` | `strict_interior` |
    | **Inter-Layer** | `INTER_LINE_CROSSES_POLY_BOUNDARY` | — |
    | **Inter-Layer** | `INTER_BOUNDARY_COVERED_BY_LINE` | — |
 
-3. **Enhanced Rule Builder (`Add Topology Rule(s)`)**:
-   - Crisp vector illustrations + real-world examples for every rule.
-   - Multi-select Rules and multi-select Target Layers with **bidirectional cascading geometry filtering** and automatic compatible pairing.
+3. **Enhanced Rule Builder, In-Place Editor & Big Data Incremental QC**:
+   - Crisp theme-aware vector illustrations + real-world examples for all 19 rules.
+   - Multi-select Rules and multi-select Target Layers with **bidirectional cascading geometry filtering** and automatic compatible pairing; double-click or click **`Edit`** to modify any rule in place (`EditRuleDialog`).
+   - **Incremental Big Data Workflow**: right-click any rule(s) → **`Run This Rule Only`** / **`Run Selected Rule(s) Only`**, **`Check All` / `Uncheck All`**, per-rule **`Result`** status & duration badges, **`Keep`** (merge results while preserving `FIXED`/`EXCEPTION` statuses from other rules), and **`Clear Errors`**.
    - Save / Load rule profiles via **`Save Rules`** / **`Load Rules`** (JSON).
 
-4. **User-Reviewed Interactive Repair (Right-Click Menu, Undo-Safe)**:
-   - Right-click any single row or multi-selected rows in the **Topology Errors** table to repair geometries inside QGIS's native **Edit Buffer** (`beginEditCommand` / `endEditCommand`) — **no auto-commit**, so you can inspect results on the Map Canvas, press **`Ctrl+Z` (Undo)** anytime, and click **Save Layer Edits** when ready.
-   - **Live Hover-Highlight**: hovering over `FID A` / `FID B` repair options flashes the exact feature in **Cyan (A)** or **Orange (B)** directly on the Map Canvas.
-   - Supported repair actions: *Repair Invalid Geometry (`makeValid`)*, *Delete Empty Feature*, *Remove Duplicate Vertices* (exact metric), *Explode Multipart to Singlepart*, *Snap Undershoot Endpoint to Nearest Line*, *Trim Overshoot Tail at Intersection*, *Delete Entire Dangling Feature*, *Merge Pseudo Nodes (Keep FID A / B)*, *Subtract Polygon/Line Overlap (A / B)*, *Create New Polygon in Gap*, *Split Crossing Lines*, *Delete Duplicate Point (Keep A / B)*, plus *Mark as Exception* / *Restore to Open*.
+4. **User-Reviewed Interactive Repair (Right-Click Menu, Undo-Safe & PostGIS-Safe)**:
+   - Right-click any single row or multi-selected rows in the **Topology Errors** table to repair geometries inside QGIS's native **Edit Buffer** (`beginEditCommand` / `endEditCommand`) — **no auto-commit**, so you can inspect results on the Map Canvas, press **`Ctrl+Z` (Undo)** anytime, and click **Save Layer Edits** when ready. Dynamically handles PostGIS / database primary keys & sequences (`smid`, `gid`, `ogc_fid`, etc.) via `QgsVectorLayerUtils.createFeature()`.
+   - **Live Hover-Highlight & Instant Preview Sync**: hovering over `FID A` / `FID B` repair options flashes the exact feature in **Cyan (A)** or **Orange (B)** directly on the Map Canvas; resolved markers are removed incrementally without rebuilding large preview layers.
+   - Supported repair actions (21 actions): *Repair Invalid Geometry (`makeValid`)*, *Delete Invalid / Collapsed Feature*, *Delete Empty Feature*, *Remove Duplicate Vertices* (exact metric), *Explode Multipart to Singlepart*, *Snap Undershoot Endpoint to Nearest Line*, *Trim Overshoot Tail at Intersection*, *Delete Entire Dangling Feature*, *Merge Pseudo Nodes (Keep FID A / B)*, *Subtract Polygon/Line Overlap (A / B)*, *Create New Polygon in Gap*, *Split Crossing Lines*, *Delete Duplicate Point (Keep A / B)*, *Delete Short Line*, *Merge Small Polygon into Largest Adjacent Neighbor*, *Delete Small Polygon*, *Remove Sharp Spike Vertex*, plus *Mark as Exception* / *Restore to Open*.
 
-5. **UX, Filtering, Exports & Logging**:
+5. **UX, Dual Light/Dark Mode, 2-Way Map Sync, Filtering, Exports & Logging**:
+   - **Auto Light / Dark Mode**: Automatically adapts to QGIS Default, Night Mapping, and Blend of Gray themes (full Qt5 & Qt6 compatibility).
    - **Dual-Monitor Friendly**: `Pop Out` / `Dock` and `Maximize` / `Restore` controls + compact dockable mode (`minWidth=260px`) + horizontal scroll on all tables.
-   - **5-Way Cascading Error Filter**: `Layers`, `Rules`, `Severity`, `Geom`, `Status` + `Reset` + **`Filtered`** export toggle.
+   - **5-Way Cascading Filter + `Selected` Only + 2-Way Preview Sync**: `Layers`, `Rules`, `Severity`, `Geom`, `Status`, **`Selected`** (live-syncs with selections on `Error_Point`/`Error_Line`/`Error_Polygon`), `Reset`, and **`Filtered`** export toggle — stays responsive (~120 ms) even with 300,000+ errors.
    - **Exports**: 3-layer CRS-preserving **GeoPackage** (`Error_Point`, `Error_Line`, `Error_Polygon`), **Excel** (with per-`(Layer, Rule)` Summary + Execution Timings), and **CSV**.
    - **Structured Rotating Logger**: live tab in QGIS *Log Messages* (`TopoAudit`) + persistent `topoaudit.log` (`2 MB × 5` backups) accessible via the one-click **`Log`** button in the header.
 
-### Installation (QGIS 3.22 – 3.44 LTR)
-1. Download or build the plugin ZIP:
-   ```powershell
-   & "C:\Program Files\QGIS 3.44.12\bin\python-qgis-ltr.bat" scripts\build_zip.py
-   ```
-   Output: `dist/topoaudit-2.0.0.zip`.
-2. In QGIS Desktop, open **Plugins → Manage and Install Plugins... → Install from ZIP**.
-3. Select `dist/topoaudit-2.0.0.zip` and click **Install Plugin**.
-4. Open **TopoAudit** from **Vector → TopoAudit** or the toolbar icon.
+### Installation (QGIS 3.22 – 3.44 LTR / Qt6 Ready)
+1. Install directly from **QGIS Plugin Manager** (*Plugins → Manage and Install Plugins → search "TopoAudit"*), or install from ZIP using `dist/topoaudit-2.1.0.zip`.
+2. Open **TopoAudit** from **Vector → TopoAudit** or the toolbar icon.
 
 ### Quick-Start Workflow
 1. **Tab 1 — Data Audit**: Select **Active QGIS Project Layers** (or Single File / Batch Folder) → click **Run Audit**. Double-click any row to inspect fields, or click **Load to Map** to load external layers into QGIS.
@@ -75,17 +75,17 @@
 
 ### Ringkasan Fitur Utama
 - **Audit Data Spasial Multi-Format (Tab 1)**: Mendukung layer aktif proyek QGIS, satu file/FileGDB (`.gdb`, `.gpkg`, `.shp`, `.geojson`), hingga pemindaian folder batch; dilengkapi inspeksi skema atribut, tombol **`Load to Map`**, serta ekspor Excel & CSV.
-- **15 Aturan Topologi PyQGIS Native + Parameter Lanjutan (Tab 2)**:
-  - Dilengkapi ilustrasi vektor, multi-select rule & target layer dengan **cascading filter geometri 2 arah**, serta parameter lanjutan (seperti *Search Radius* `2.5 m` untuk *undershoot* sungai/jalan, *Ignore If Attributes Differ* dengan dropdown multi-select field hasil audit, *Max Gap Area*, *Z-Level Field* jembatan/jalan layang, dll.).
-  - **Performa Skala Provinsi**: Menggunakan **C++ fast-path**, **Multi-Threading paralel** (hingga 16 worker), dan **Adaptive Subdivide** (teruji pada **1.578.279 poligon** Penutup Lahan 1:5.000 seluruh Sulawesi dalam **6 menit 54 detik**).
-- **Perbaikan Interaktif Klik Kanan (*Undo-Safe*)**:
-  - Klik kanan 1 atau banyak baris error di tabel untuk memperbaiki geometri langsung di **Edit Buffer QGIS** (mendukung **`Ctrl+Z` Undo** sebelum Anda klik *Save Layer Edits*), lengkap dengan **hover-highlight FID A (biru cyan) & FID B (oranye)** di Map Canvas.
-- **Monitoring & Laporan Lengkap**:
-  - **5-Way Cascading Filter** (`Layers`, `Rules`, `Severity`, `Geom`, `Status`), opsi ekspor **`Filtered`** (*filtered errors only*), ekspor GeoPackage 3 layer dengan **CRS asli terjaga**, Excel dengan ringkasan per `(Layer, Rule)` + durasi eksekusi, serta tombol **`Log`** 1-klik (`topoaudit.log` rotasi otomatis 2 MB × 5 arsip).
+- **19 Aturan Topologi & Morfologi PyQGIS Native + Parameter Lanjutan (Tab 2)**:
+  - Dilengkapi ilustrasi vektor (adaptif Light/Dark Mode), multi-select rule & target layer dengan **cascading filter geometri 2 arah**, dialog **Edit Rule di tempat** (double-click / tombol `Edit`), pilihan **`Measurement CRS`** (`ELLIPSOIDAL`, `ESRI:54034` Equal Area, `ESRI:54002` Equidistant, `AUTO_UTM`, atau kode `EPSG:/ESRI:` kustom), serta **UX QC Bertahap** (klik kanan `Run This Rule Only`, kolom `Result`, mode `Keep` / Merge Results, dan `Clear Errors`).
+  - **Performa Skala Provinsi**: Menggunakan **C++ fast-path**, **Multi-Threading paralel** (hingga 16 worker), dan **Adaptive Subdivide** (teruji pada **1.578.279 poligon** Penutup Lahan 1:5.000 seluruh Sulawesi dalam **6 menit 54 detik**, serta filter instan ~120 ms pada **300.000+ error**).
+- **Perbaikan Interaktif Klik Kanan (*Undo-Safe* & PostGIS-Safe)**:
+  - Klik kanan 1 atau banyak baris error di tabel untuk memperbaiki geometri langsung di **Edit Buffer QGIS** (mendukung **`Ctrl+Z` Undo** sebelum Anda klik *Save Layer Edits*, aman untuk Primary Key PostGIS seperti `smid`/`gid`), lengkap dengan **hover-highlight FID A (biru cyan) & FID B (oranye)** di Map Canvas.
+- **Monitoring, Sinkronisasi 2 Arah & Laporan Lengkap**:
+  - **5-Way Cascading Filter** + checkbox **`Selected`** (sinkron 2 arah dengan seleksi marker di `Error_Point`/`Error_Line`/`Error_Polygon`), opsi ekspor **`Filtered`**, ekspor GeoPackage 3 layer dengan **CRS asli terjaga**, Excel dengan ringkasan per `(Layer, Rule)` + durasi eksekusi, serta tombol **`Log`** 1-klik (`topoaudit.log` rotasi otomatis 2 MB × 5 arsip).
 
 ### Cara Instalasi
 1. Di QGIS Desktop, buka **Plugins → Manage and Install Plugins... → Install from ZIP**.
-2. Pilih `dist/topoaudit-2.0.0.zip` lalu klik **Install Plugin**.
+2. Pilih `dist/topoaudit-2.1.0.zip` lalu klik **Install Plugin**.
 3. Buka panel melalui menu **Vector → TopoAudit** atau ikon TopoAudit di toolbar.
 
 ---
@@ -97,4 +97,5 @@ $py = "C:\Program Files\QGIS 3.44.12\bin\python-qgis-ltr.bat"
 & $py tests\test_reviewer_params.py
 & $py tests\test_topology_fixer.py
 & $py tests\test_phase2_integration.py
+& $py tests\test_v210_features.py
 ```
