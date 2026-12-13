@@ -327,6 +327,103 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
         self._draw_error_dot(p, 56, 57, 5.0)
         self._draw_error_dot(p, 148, 44, 5.0)
 
+    def _draw_inter_line_must_not_intersect_polygon(self, p: QtGui.QPainter, w: int, h: int):
+        poly = QtCore.QRectF(54, 18, 92, 66)
+        p.setPen(self._pen_teal(2.0))
+        p.setBrush(QtGui.QColor(13, 148, 136, 38))
+        p.drawRect(poly)
+
+        # Line outside in blue, offending segment inside polygon in bold red
+        p.setPen(self._pen_blue(2.4))
+        p.drawLine(22, 54, 54, 50)
+        p.drawLine(146, 38, 178, 34)
+        p.setPen(self._pen_red(3.2))
+        p.drawLine(54, 50, 146, 38)
+        self._draw_error_dot(p, 100, 44, 4.2)
+
+    def _draw_inter_line_must_be_covered_by_polygon(self, p: QtGui.QPainter, w: int, h: int):
+        poly = QtCore.QRectF(46, 20, 96, 62)
+        p.setPen(self._pen_teal(2.0))
+        p.setBrush(QtGui.QColor(13, 148, 136, 38))
+        p.drawRect(poly)
+
+        # Covered portion inside in blue, protruding portion outside in bold red
+        p.setPen(self._pen_blue(2.4))
+        p.drawLine(56, 50, 142, 50)
+        p.setPen(self._pen_red(3.2))
+        p.drawLine(142, 50, 178, 50)
+        self._draw_error_dot(p, 178, 50, 4.2)
+
+    def _draw_inter_line_max_crossings(self, p: QtGui.QPainter, w: int, h: int):
+        # Reference line (river) straight across in teal
+        p.setPen(self._pen_teal(2.4))
+        p.drawLine(22, 52, 178, 52)
+
+        # Target line (contour) weaving across it 3 times in blue
+        pts = [
+            QtCore.QPointF(30, 74),
+            QtCore.QPointF(62, 26),
+            QtCore.QPointF(100, 76),
+            QtCore.QPointF(138, 26),
+            QtCore.QPointF(170, 72),
+        ]
+        p.setPen(self._pen_blue(2.2))
+        for i in range(len(pts) - 1):
+            p.drawLine(pts[i], pts[i + 1])
+
+        # Multiple crossings flagged in red
+        self._draw_error_dot(p, 45, 52, 4.4)
+        self._draw_error_dot(p, 81, 52, 4.4)
+        self._draw_error_dot(p, 119, 52, 4.4)
+        self._draw_error_dot(p, 155, 52, 4.4)
+
+    def _draw_inter_polygon_must_not_overlap_layer(self, p: QtGui.QPainter, w: int, h: int):
+        poly_a = QtCore.QRectF(28, 18, 86, 62)
+        poly_b = QtCore.QRectF(86, 26, 86, 60)
+        overlap = poly_a.intersected(poly_b)
+
+        p.setPen(self._pen_blue(1.8))
+        p.setBrush(QtGui.QColor(37, 99, 235, 38))
+        p.drawRect(poly_a)
+
+        p.setPen(self._pen_teal(1.8))
+        p.setBrush(QtGui.QColor(13, 148, 136, 38))
+        p.drawRect(poly_b)
+
+        p.setPen(self._pen_red(2.2))
+        p.setBrush(QtGui.QBrush(QtGui.QColor(220, 38, 38, 125), QtCore.Qt.BDiagPattern))
+        p.drawRect(overlap)
+
+    def _draw_inter_polygon_match_overlap(self, p: QtGui.QPainter, w: int, h: int):
+        poly_b = QtCore.QRectF(42, 20, 88, 60)
+        poly_a = QtCore.QRectF(72, 24, 88, 56)
+        unmatched = QtCore.QRectF(130, 24, 30, 56)
+
+        p.setPen(self._pen_teal(1.8))
+        p.setBrush(QtGui.QColor(13, 148, 136, 38))
+        p.drawRect(poly_b)
+
+        p.setPen(self._pen_blue(1.8))
+        p.setBrush(QtGui.QColor(37, 99, 235, 32))
+        p.drawRect(poly_a)
+
+        # Unmatched non-overlapping portion highlighted in red
+        p.setPen(self._pen_red(2.2))
+        p.setBrush(QtGui.QColor(220, 38, 38, 100))
+        p.drawRect(unmatched)
+
+    def _draw_inter_point_must_coincide_point(self, p: QtGui.QPainter, w: int, h: int):
+        # Coinciding valid pair on left (teal ring + blue dot)
+        self._draw_node_dot(p, 56, 50, 6.2, self._pal["illus_teal"])
+        self._draw_node_dot(p, 56, 50, 3.2, self._pal["illus_blue"])
+
+        # Shifted/unmatched point on right (teal ref vs red error point)
+        self._draw_node_dot(p, 122, 50, 5.2, self._pal["illus_teal"])
+        dash = QtGui.QPen(QtGui.QColor(self._pal["illus_red"]), 1.6, QtCore.Qt.DashLine)
+        p.setPen(dash)
+        p.drawLine(127, 50, 154, 38)
+        self._draw_error_dot(p, 158, 36, 5.0)
+
     # ------------------------------------------------------------------
     # Morphology & Dimension Rules
     # ------------------------------------------------------------------

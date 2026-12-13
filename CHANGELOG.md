@@ -2,6 +2,21 @@
 
 All notable changes to **TopoAudit** are documented in this file.
 
+## [2.2.0] — 2026-12-13
+
+### Added
+- **6 Advanced Inter-Layer Topology Rules (Now 25 Built-In Rules)** (`topology/rules_interlayer_ext.py`, `ui/rule_illustrations.py`):
+  - **`INTER_LINE_MUST_NOT_INTERSECT_POLYGON`**: Full disjoint check flagging lines crossing or lying wholly inside reference polygons, with optional `allow_boundary_touch` parameter.
+  - **`INTER_LINE_MUST_BE_COVERED_BY_POLYGON`**: Flags line segments extending outside reference polygons, with optional `only_intersecting_lines`, `only_same_polygon_excursions` (centerline-drift mode ignoring tributaries, side branches, headwaters, and narrow gaps between separate polygons), and `max_excursion_offset` (m, ignores wide side loops / bypass channels).
+  - **`INTER_LINE_MAX_CROSSINGS`**: Flags line pairs whose distinct crossing count exceeds `max_crossings` (default `1`, symmetric with automatic smaller-layer indexing and 128-vertex chunk slicing).
+  - **`INTER_POLYGON_MUST_NOT_OVERLAP_LAYER`**: Flags overlapping areas between two distinct polygon layers (`min_overlap_area` m²) with dual-side Adaptive Subdivide (>1,024 vertices) and `unaryUnion` fragment merging.
+  - **`INTER_POLYGON_MATCH_OVERLAP`**: Verifies that each polygon in Layer A overlaps Layer B by at least `min_overlap_pct` % (default `90.0%`).
+  - **`INTER_POINT_MUST_COINCIDE_POINT`**: Verifies that each point in Layer A coincides with a point in Layer B within `tolerance` (m).
+  - Crisp theme-aware `QPainter` vector illustrations, multi-threaded `run_parallel_chunks` execution, original-CRS bounding-box pre-filtering, and clear `Layer (A)` vs `Ref (B)` guidance for all 6 new rules.
+
+### Fixed
+- Synced `Selected` filter cleanly when clearing selection on `Error_Point`/`Error_Line`/`Error_Polygon` and kept all displayed `Selected` rows highlighted consistently.
+
 ## [2.1.0] — 2026-12-12
 
 ### Added

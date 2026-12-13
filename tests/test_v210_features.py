@@ -138,9 +138,9 @@ def main():
     assert len(errs_sp_attr) == 1 and errs_sp_attr[0].feature_id == "1" and errs_sp_attr[0].ref_feature_id == "2"
     print("[PASS] 4. MIN_FEATURE_SPACING (all pairs & same_attribute_field) verified.")
 
-    # 5. All 19 registered rules render crisp vector illustrations
+    # 5. All registered rules render crisp vector illustrations
     all_meta = RuleRegistry.all_metadata()
-    assert len(all_meta) == 19, f"Expected 19 registered rules, got {len(all_meta)}"
+    assert len(all_meta) >= 19, f"Expected >= 19 registered rules, got {len(all_meta)}"
     ill = RuleIllustrationWidget()
     for m in all_meta:
         ill.set_rule(m.code, m.category)

@@ -1,4 +1,4 @@
-# TopoAudit v2.1.0 — QGIS Plugin
+# TopoAudit v2.2.0 — QGIS Plugin
 
 > **Multi-Format Spatial Data Auditor, High-Performance Topology Validator & Interactive Repair Tool for QGIS**
 >
@@ -15,7 +15,7 @@
    - One-click **Load to Map** button & right-click context menu to add audited layers directly into QGIS.
    - Export audit reports to **Excel (`.xlsx`)** and **CSV (`.csv`)**.
 
-2. **19 PyQGIS Native Topology & Morphology Rules + Advanced Parameters (Tab 2)**:
+2. **25 PyQGIS Native Topology & Morphology Rules + Advanced Parameters (Tab 2)**:
    - Zero external geometry library dependencies (`QgsSpatialIndex`, `QgsGeometryEngine`, `QgsDistanceArea`, GEOS C++).
    - Automatic on-the-fly UTM metric projection for geographic CRS (including custom compound geographic CRS such as `GCS_SRGI2013` / `EPSG:9469` and `Undefined` / EPSG:0 geographic layers), plus configurable **`Measurement CRS`** (`ELLIPSOIDAL` Geodesic, `ESRI:54034` Equal Area, `ESRI:54002` Equidistant, `EPSG:6933`, `EPSG:3035`, `EPSG:5070`, `AUTO_UTM`, `LAYER_CRS`, or any custom `EPSG:/ESRI:` code) while preserving the **original CRS** in all error outputs.
    - **Multi-Threaded Parallel Engine** (up to 16 worker threads) + **Adaptive Subdivide** (`>1,024` vertices → `≤512`-vertex tiles) + **C++ Fast-Paths** — tested on **1,578,279 1:5,000 land-cover polygons** (`MUST_NOT_OVERLAP` completed in **6 min 54 s** / ~3,812 polygons/sec) and **300,000+ errors** (instant ~120 ms table filtering).
@@ -41,9 +41,15 @@
    | **Inter-Layer** | `INTER_POINT_IN_POLYGON` | `strict_interior` |
    | **Inter-Layer** | `INTER_LINE_CROSSES_POLY_BOUNDARY` | — |
    | **Inter-Layer** | `INTER_BOUNDARY_COVERED_BY_LINE` | — |
+   | **Inter-Layer** | `INTER_LINE_MUST_NOT_INTERSECT_POLYGON` | `allow_boundary_touch` |
+   | **Inter-Layer** | `INTER_LINE_MUST_BE_COVERED_BY_POLYGON` | `only_intersecting_lines`, `only_same_polygon_excursions`, `max_excursion_offset` (m) |
+   | **Inter-Layer** | `INTER_LINE_MAX_CROSSINGS` | `max_crossings` |
+   | **Inter-Layer** | `INTER_POLYGON_MUST_NOT_OVERLAP_LAYER` | `min_overlap_area` (m²) |
+   | **Inter-Layer** | `INTER_POLYGON_MATCH_OVERLAP` | `min_overlap_pct` (%) |
+   | **Inter-Layer** | `INTER_POINT_MUST_COINCIDE_POINT` | `tolerance` (m) |
 
 3. **Enhanced Rule Builder, In-Place Editor & Big Data Incremental QC**:
-   - Crisp theme-aware vector illustrations + real-world examples for all 19 rules.
+   - Crisp theme-aware vector illustrations + real-world examples for all 25 rules.
    - Multi-select Rules and multi-select Target Layers with **bidirectional cascading geometry filtering** and automatic compatible pairing; double-click or click **`Edit`** to modify any rule in place (`EditRuleDialog`).
    - **Incremental Big Data Workflow**: right-click any rule(s) → **`Run This Rule Only`** / **`Run Selected Rule(s) Only`**, **`Check All` / `Uncheck All`**, per-rule **`Result`** status & duration badges, **`Keep`** (merge results while preserving `FIXED`/`EXCEPTION` statuses from other rules), and **`Clear Errors`**.
    - Save / Load rule profiles via **`Save Rules`** / **`Load Rules`** (JSON).
@@ -61,7 +67,7 @@
    - **Structured Rotating Logger**: live tab in QGIS *Log Messages* (`TopoAudit`) + persistent `topoaudit.log` (`2 MB × 5` backups) accessible via the one-click **`Log`** button in the header.
 
 ### Installation (QGIS 3.22 – 3.44 LTR / Qt6 Ready)
-1. Install directly from **QGIS Plugin Manager** (*Plugins → Manage and Install Plugins → search "TopoAudit"*), or install from ZIP using `dist/topoaudit-2.1.0.zip`.
+1. Install directly from **QGIS Plugin Manager** (*Plugins → Manage and Install Plugins → search "TopoAudit"*), or install from ZIP using `dist/topoaudit-2.2.0.zip`.
 2. Open **TopoAudit** from **Vector → TopoAudit** or the toolbar icon.
 
 ### Quick-Start Workflow
@@ -75,9 +81,9 @@
 
 ### Ringkasan Fitur Utama
 - **Audit Data Spasial Multi-Format (Tab 1)**: Mendukung layer aktif proyek QGIS, satu file/FileGDB (`.gdb`, `.gpkg`, `.shp`, `.geojson`), hingga pemindaian folder batch; dilengkapi inspeksi skema atribut, tombol **`Load to Map`**, serta ekspor Excel & CSV.
-- **19 Aturan Topologi & Morfologi PyQGIS Native + Parameter Lanjutan (Tab 2)**:
+- **25 Aturan Topologi & Morfologi PyQGIS Native + Parameter Lanjutan (Tab 2)**:
   - Dilengkapi ilustrasi vektor (adaptif Light/Dark Mode), multi-select rule & target layer dengan **cascading filter geometri 2 arah**, dialog **Edit Rule di tempat** (double-click / tombol `Edit`), pilihan **`Measurement CRS`** (`ELLIPSOIDAL`, `ESRI:54034` Equal Area, `ESRI:54002` Equidistant, `AUTO_UTM`, atau kode `EPSG:/ESRI:` kustom), serta **UX QC Bertahap** (klik kanan `Run This Rule Only`, kolom `Result`, mode `Keep` / Merge Results, dan `Clear Errors`).
-  - **Performa Skala Provinsi**: Menggunakan **C++ fast-path**, **Multi-Threading paralel** (hingga 16 worker), dan **Adaptive Subdivide** (teruji pada **1.578.279 poligon** Penutup Lahan 1:5.000 seluruh Sulawesi dalam **6 menit 54 detik**, serta filter instan ~120 ms pada **300.000+ error**).
+  - **Performa Skala Besar**: Menggunakan **C++ fast-path**, **Multi-Threading paralel** (hingga 16 worker), dan **Adaptive Subdivide** (teruji pada dataset **1,57 juta poligon** penutup lahan skala 1:5.000 dalam **6 menit 54 detik**, serta filter instan ~120 ms pada **300.000+ error**).
 - **Perbaikan Interaktif Klik Kanan (*Undo-Safe* & PostGIS-Safe)**:
   - Klik kanan 1 atau banyak baris error di tabel untuk memperbaiki geometri langsung di **Edit Buffer QGIS** (mendukung **`Ctrl+Z` Undo** sebelum Anda klik *Save Layer Edits*, aman untuk Primary Key PostGIS seperti `smid`/`gid`), lengkap dengan **hover-highlight FID A (biru cyan) & FID B (oranye)** di Map Canvas.
 - **Monitoring, Sinkronisasi 2 Arah & Laporan Lengkap**:
@@ -85,7 +91,7 @@
 
 ### Cara Instalasi
 1. Di QGIS Desktop, buka **Plugins → Manage and Install Plugins... → Install from ZIP**.
-2. Pilih `dist/topoaudit-2.1.0.zip` lalu klik **Install Plugin**.
+2. Pilih `dist/topoaudit-2.2.0.zip` lalu klik **Install Plugin**.
 3. Buka panel melalui menu **Vector → TopoAudit** atau ikon TopoAudit di toolbar.
 
 ---
@@ -98,4 +104,5 @@ $py = "C:\Program Files\QGIS 3.44.12\bin\python-qgis-ltr.bat"
 & $py tests\test_topology_fixer.py
 & $py tests\test_phase2_integration.py
 & $py tests\test_v210_features.py
+& $py tests\test_v220_interlayer.py
 ```

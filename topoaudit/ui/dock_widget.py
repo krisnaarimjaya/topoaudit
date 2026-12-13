@@ -1593,6 +1593,9 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             return
         err: Optional[TopologyError] = item.data(QtCore.Qt.UserRole)
         if err:
+            # User clicked directly in the table -> table selection becomes authoritative
+            if not self.err_selected_only_cb.isChecked():
+                self._map_selected_error_ids.clear()
             self._syncing_map_selection = True
             try:
                 self.preview_mgr.select_error_feature(err)
@@ -1612,6 +1615,29 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
 
         sel_ids = layer.selectedFeatureIds()
         if not sel_ids:
+            # Check if any other preview error layer still has selected features
+            project = QgsProject.instance()
+            other_has_sel = False
+            if project:
+                for other_lyr in project.mapLayers().values():
+                    if (
+                        other_lyr is not layer
+                        and isinstance(other_lyr, QgsVectorLayer)
+                        and other_lyr.customProperty("topoaudit_error_layer")
+                        and other_lyr.selectedFeatureCount() > 0
+                    ):
+                        other_has_sel = True
+                        break
+            if not other_has_sel:
+                self._syncing_map_selection = True
+                try:
+                    self._map_selected_error_ids.clear()
+                    self.error_table.clearSelection()
+                    if self.err_selected_only_cb.isChecked():
+                        self._sync_error_filters(reset=False)
+                    self.topo_status_lbl.setText("Map selection cleared.")
+                finally:
+                    self._syncing_map_selection = False
             return
 
         selected_keys = set()
@@ -2083,16 +2109,20 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             sel_status = None if reset else self.err_status_filter.currentData()
             sel_only = bool(hasattr(self, "err_selected_only_cb") and self.err_selected_only_cb.isChecked())
 
-            # Collect selected error object IDs from current table selection OR map selection
-            selected_err_ids = set(self._map_selected_error_ids)
+            # Single source of truth for Selected Only:
+            # Prefer live map-synced IDs when set, otherwise current table selection (never union stale sets!)
+            selected_err_ids = set()
             if sel_only:
-                for idx in self.error_table.selectedIndexes():
-                    if idx.column() == 0:
-                        it = self.error_table.item(idx.row(), 0)
-                        if it is not None:
-                            eo = it.data(QtCore.Qt.UserRole)
-                            if eo is not None:
-                                selected_err_ids.add(id(eo))
+                if self._map_selected_error_ids:
+                    selected_err_ids = set(self._map_selected_error_ids)
+                else:
+                    for idx in self.error_table.selectedIndexes():
+                        if idx.column() == 0:
+                            it = self.error_table.item(idx.row(), 0)
+                            if it is not None:
+                                eo = it.data(QtCore.Qt.UserRole)
+                                if eo is not None:
+                                    selected_err_ids.add(id(eo))
 
             errs = self.topology_errors
 
@@ -2169,6 +2199,16 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
 
             self._filtered_errors = filtered
             self._populate_error_table(filtered, autofit=autofit)
+
+            # When Selected Only is checked, keep all displayed rows visually highlighted
+            if sel_only and self.error_table.rowCount() > 0:
+                sel_model = self.error_table.selectionModel()
+                sel_flags = (
+                    QtCore.QItemSelectionModel.SelectionFlag.Select
+                    | QtCore.QItemSelectionModel.SelectionFlag.Rows
+                )
+                for r in range(self.error_table.rowCount()):
+                    sel_model.select(self.error_table.model().index(r, 0), sel_flags)
 
             total = len(errs)
             matched = len(filtered)

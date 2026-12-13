@@ -93,7 +93,7 @@ Setiap rilis dirancang fokus, teruji otomatis di PyQGIS, bebas temuan Bandit/Qt6
   3. **`MIN_VERTEX_ANGLE`**: Deteksi sudut lancip / *spike* pada garis/poligon (`min_angle_deg`, mis. `< 60°`) — menjawab QC sudut tajam garis pantai.
   4. **`MIN_FEATURE_SPACING`**: Deteksi fitur paralel/kluster yang berjarak kurang dari ambang minimum (`min_distance` dalam meter) — menjawab QC agregasi kluster tambak/kolam/rawa dan kolaps jalan/rel paralel.
 
-#### 2. `v2.2.0` — Aturan Topologi Inter-Layer Lanjutan (*Kelompok B*)
+#### 2. `v2.2.0` — Selesai: Aturan Topologi Inter-Layer Lanjutan (*Kelompok B*)
 - **5 Aturan Relasi Spasial Lintas Layer (PyQGIS Native + Ilustrasi Vektor)**:
   1. **`INTER_LINE_MUST_NOT_INTERSECT_POLYGON`**: Garis harus *disjoint* penuh dari poligon referensi (menangkap garis yang memotong batas maupun yang seluruhnya berada di dalam poligon, mis. kontur vs perairan tergenang).
   2. **`INTER_LINE_MUST_BE_COVERED_BY_POLYGON`**: Garis harus berada sepenuhnya di dalam poligon referensi (mis. jaringan perairan dalam tubuh air darat, jaringan jalan/KA dalam poligon badan jalan/rel).

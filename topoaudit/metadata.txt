@@ -3,10 +3,10 @@ name=TopoAudit
 qgisMinimumVersion=3.22
 qgisMaximumVersion=3.99
 description=Multi-format Spatial Data Auditor, High-Performance Topology Validator & Interactive Repair Tool for QGIS.
-version=2.1.0
+version=2.2.0
 author=krisnaarimjaya
 email=krisnaarimjaya@gmail.com
-about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, PostGIS, and active QGIS project layers) and high-performance topology quality control. Includes 19 topology & geometry morphology rules with vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters, in-place rule editing, incremental big-data QC workflow (Run Selected Rule Only, Keep/Merge Results, per-rule Result badges), Undo-safe right-click interactive repair with hover-highlight, automatic Light/Dark mode, multi-threaded adaptive-subdivide engine tested on 1.57M+ polygons, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
+about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, PostGIS, and active QGIS project layers) and high-performance topology quality control. Includes 25 topology & geometry morphology rules (intra-layer and inter-layer) with vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters & Measurement CRS, in-place rule editing, incremental big-data QC workflow (Run Selected Rule Only, Keep/Merge Results, per-rule Result badges), Undo-safe right-click interactive repair with hover-highlight, automatic Light/Dark mode, multi-threaded adaptive-subdivide engine tested on 1.57M+ polygons, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
 tracker=https://github.com/krisnaarimjaya/topoaudit/issues
 repository=https://github.com/krisnaarimjaya/topoaudit
 homepage=https://github.com/krisnaarimjaya/topoaudit
@@ -17,7 +17,10 @@ experimental=False
 deprecated=False
 supportsQt6=True
 hasProcessingProvider=no
-changelog=2.1.0:
+changelog=2.2.0:
+  - Added 6 high-performance PyQGIS Native Inter-Layer Topology Rules (now 25 built-in rules) with multi-threading, dual-side Adaptive Subdivide, 128-vertex original-CRS line chunk pre-filtering, automatic smaller-layer indexing, and QPainter vector illustrations: INTER_LINE_MUST_NOT_INTERSECT_POLYGON, INTER_LINE_MUST_BE_COVERED_BY_POLYGON (with same-polygon centerline-drift & Max Drift Offset filters), INTER_LINE_MAX_CROSSINGS, INTER_POLYGON_MUST_NOT_OVERLAP_LAYER, INTER_POLYGON_MATCH_OVERLAP (%), and INTER_POINT_MUST_COINCIDE_POINT.
+  - Fixed Selected-Only filter synchronization when clearing Map Canvas preview selection.
+  2.1.0:
   - Added 4 PyQGIS Native Geometry Morphology & Dimension QC rules (now 19 built-in rules) with vector QPainter illustrations and Undo-safe interactive repairs: MIN_LINE_LENGTH, MIN_POLYGON_AREA (MMU + Merge into Largest Adjacent Neighbor), MIN_VERTEX_ANGLE (sharp spike detector + Remove Spike Vertex), and MIN_FEATURE_SPACING (parallel/cluster proximity with optional same_attribute_field).
   - Added configurable Measurement CRS on MIN_LINE_LENGTH and MIN_POLYGON_AREA (ELLIPSOIDAL Geodesic default, ESRI:54034 World Cylindrical Equal Area, ESRI:54002 Equidistant, EPSG:6933, EPSG:3035, EPSG:5070, AUTO_UTM, LAYER_CRS, or any custom EPSG:/ESRI: code).
   - Added Big Data Incremental QC UX: right-click 'Run This Rule Only' / 'Run Selected Rule(s) Only', 'Check All' / 'Uncheck All', per-rule 'Result' status & timing column, 'Keep' (Incremental Merge Results), 'Clear Errors', and 'Selected' filter synced live with Error_Point/Error_Line/Error_Polygon selections.
