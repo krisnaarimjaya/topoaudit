@@ -18,7 +18,7 @@ deprecated=False
 supportsQt6=True
 hasProcessingProvider=no
 changelog=2.2.0:
-  - Added 6 high-performance PyQGIS Native Inter-Layer Topology Rules (now 25 built-in rules) with multi-threading, dual-side Adaptive Subdivide, 128-vertex original-CRS line chunk pre-filtering, automatic smaller-layer indexing, and QPainter vector illustrations: INTER_LINE_MUST_NOT_INTERSECT_POLYGON, INTER_LINE_MUST_BE_COVERED_BY_POLYGON (with same-polygon centerline-drift & Max Drift Offset filters), INTER_LINE_MAX_CROSSINGS, INTER_POLYGON_MUST_NOT_OVERLAP_LAYER, INTER_POLYGON_MATCH_OVERLAP (%), and INTER_POINT_MUST_COINCIDE_POINT.
+  - Added 6 high-performance PyQGIS Native Inter-Layer Topology Rules (now 25 built-in rules) with multi-threading, dual-side Adaptive Subdivide, 128-vertex original-CRS line chunk pre-filtering, automatic smaller-layer indexing, and QPainter vector illustrations: INTER_LINE_MUST_NOT_INTERSECT_POLYGON, INTER_LINE_MUST_BE_COVERED_BY_POLYGON (with same-polygon centerline-drift & Max Drift Offset filters), INTER_LINE_MAX_CROSSINGS, INTER_POLYGON_MUST_NOT_OVERLAP_LAYER, INTER_POLYGON_MATCH_OVERLAP (overlap ratio), and INTER_POINT_MUST_COINCIDE_POINT.
   - Fixed Selected-Only filter synchronization when clearing Map Canvas preview selection.
   2.1.0:
   - Added 4 PyQGIS Native Geometry Morphology & Dimension QC rules (now 19 built-in rules) with vector QPainter illustrations and Undo-safe interactive repairs: MIN_LINE_LENGTH, MIN_POLYGON_AREA (MMU + Merge into Largest Adjacent Neighbor), MIN_VERTEX_ANGLE (sharp spike detector + Remove Spike Vertex), and MIN_FEATURE_SPACING (parallel/cluster proximity with optional same_attribute_field).
