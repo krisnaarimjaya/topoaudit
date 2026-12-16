@@ -14,6 +14,7 @@ large reference polygons, DE-9IM fast predicates, and multi-threaded run_paralle
 """
 
 from collections import defaultdict
+import math
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -21,6 +22,7 @@ from qgis.core import (
     QgsFeature,
     QgsFeatureRequest,
     QgsGeometry,
+    QgsPointXY,
     QgsRectangle,
     QgsSpatialIndex,
     QgsVectorLayer,
@@ -1090,4 +1092,664 @@ class PointMustCoincidePointRule(BaseTopologyRule):
                     metric_geom=g_a,
                 )
             )
+        return errors
+
+
+@RuleRegistry.register
+class MaxDisplacementRule(BaseTopologyRule):
+    meta = RuleMetadata(
+        code="INTER_MAX_DISPLACEMENT",
+        display_name="[Inter-Layer] Max Geometry Displacement",
+        category="INTER_LAYER",
+        target_categories=("POINT", "LINE", "POLYGON"),
+        ref_categories=("POINT", "LINE", "POLYGON"),
+        default_tolerance=0.001,
+        default_severity="WARNING",
+        description=(
+            "Measures maximum metric displacement between features in Layer (A) (evaluated / generalized / "
+            "simplified dataset) and their nearest corresponding geometry in Ref (B) (source / reference dataset). "
+            "Flags features whose shift exceeds 'Max Displacement (m)' with a displacement vector marker, "
+            "and logs indicative RMSE and CE90 positional accuracy statistics."
+        ),
+        aliases=("MAX_DISPLACEMENT", "GENERALIZATION_DISPLACEMENT"),
+        auto_generate=False,
+        param_specs=(
+            ParamSpec(
+                key="max_displacement",
+                label="Max Displacement",
+                param_type="float",
+                default=15.0,
+                unit=" m",
+                min_val=0.0,
+                max_val=100000.0,
+                decimals=3,
+                step=1.0,
+                tooltip=(
+                    "Maximum allowed positional shift in meters. Set to 0.0 to enforce zero shift "
+                    "(falls back to rule Tolerance)."
+                ),
+            ),
+            ParamSpec(
+                key="search_radius",
+                label="Search Radius",
+                param_type="float",
+                default=50.0,
+                unit=" m",
+                min_val=0.1,
+                max_val=100000.0,
+                decimals=2,
+                step=5.0,
+                tooltip=(
+                    "Maximum radius (m) around each Layer (A) feature to search for matching reference "
+                    "features in Ref (B)."
+                ),
+            ),
+            ParamSpec(
+                key="use_hausdorff",
+                label="Use Symmetric Hausdorff Distance",
+                param_type="bool",
+                default=False,
+                tooltip=(
+                    "Unchecked (recommended): measures maximum vertex-to-reference distance from Layer (A) "
+                    "to Ref (B) (handles split/merged source segments cleanly). "
+                    "Checked: computes strict 2-way symmetric Hausdorff distance against nearby Ref (B) geometry."
+                ),
+            ),
+            ParamSpec(
+                key="match_attribute_field",
+                label="Match Attribute Field",
+                param_type="field_single",
+                default="",
+                tooltip=(
+                    "Optional: only compare features sharing the same attribute value in both Layer (A) "
+                    "and Ref (B) (e.g. an ID or elevation field). Leave blank for spatial-only matching."
+                ),
+            ),
+            ParamSpec(
+                key="flag_unmatched",
+                label="Flag Unmatched Features",
+                param_type="bool",
+                default=False,
+                tooltip=(
+                    "If checked, features in Layer (A) that have no corresponding Ref (B) geometry "
+                    "within Search Radius are also reported as errors."
+                ),
+            ),
+        ),
+    )
+
+    def validate(
+        self,
+        layer_a: QgsVectorLayer,
+        rule: TopologyRule,
+        source_name: str,
+        source_path: str,
+        layer_b: Optional[QgsVectorLayer] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> List[TopologyError]:
+        errors: List[TopologyError] = []
+        if layer_b is None:
+            return errors
+
+        ctx = build_metric_context(layer_a)
+        is_cancelled = cancel_check or (lambda: False)
+        on_sub = getattr(rule, "_on_subprogress", None)
+
+        max_disp = max(0.0, float(rule.params.get("max_displacement", 15.0)))
+        threshold = max(max_disp, float(rule.tolerance)) if max_disp <= 0.0 else max_disp
+        search_radius = max(float(rule.params.get("search_radius", 50.0)), threshold, 0.1)
+        use_hausdorff = bool(rule.params.get("use_hausdorff", False))
+        match_field = str(rule.params.get("match_attribute_field", "") or "").strip()
+        flag_unmatched = bool(rule.params.get("flag_unmatched", False))
+
+        # Check if match_field exists on both layers
+        idx_a = layer_a.fields().indexOf(match_field) if match_field else -1
+        idx_b = layer_b.fields().indexOf(match_field) if match_field else -1
+        use_attr_match = idx_a >= 0 and idx_b >= 0
+
+        def _norm_key(val) -> str:
+            if val is None:
+                return ""
+            is_null_fn = getattr(val, "isNull", None)
+            if callable(is_null_fn):
+                try:
+                    if is_null_fn():
+                        return ""
+                except Exception as exc:
+                    log_info(f"[INTER_MAX_DISPLACEMENT] key isNull check skipped: {exc}")
+            if isinstance(val, (int, float)):
+                if math.isnan(val) or math.isinf(val):
+                    return ""
+                return f"{float(val):g}"
+            s = str(val).strip()
+            if not s:
+                return ""
+            try:
+                f = float(s)
+                if not math.isnan(f) and not math.isinf(f):
+                    return f"{f:g}"
+            except ValueError:
+                return s
+            return s
+
+        t_start = time.perf_counter()
+
+        # Step 1: Load Target Layer (A) FIRST so when match_attribute_field is set we can
+        # skip irrelevant Ref (B) features before transforming or indexing them!
+        items_a: List[Tuple[int, QgsGeometry, Optional[str]]] = []
+        valid_keys: set = set()
+        total_a = max(1, int(layer_a.featureCount()))
+        loaded_a = 0
+        req_a = QgsFeatureRequest()
+        req_a.setSubsetOfAttributes([idx_a] if use_attr_match else [])
+        for feat in layer_a.getFeatures(req_a):
+            if is_cancelled():
+                return errors
+            loaded_a += 1
+            if on_sub and (loaded_a % 2000 == 0 or loaded_a == total_a):
+                on_sub(
+                    0.15 * min(1.0, loaded_a / total_a),
+                    f"Loading {rule.target_layer} ({loaded_a:,}/{total_a:,})...",
+                )
+            geom = feat.geometry()
+            if not geom or geom.isNull() or geom.isEmpty():
+                continue
+            g_a = drop_zm(geom)
+            if ctx.to_metric is not None and not g_a.isEmpty():
+                g_a.transform(ctx.to_metric)
+            if g_a.isEmpty():
+                continue
+            key_a = _norm_key(feat.attribute(idx_a)) if use_attr_match else None
+            if use_attr_match and key_a:
+                valid_keys.add(key_a)
+            items_a.append((feat.id(), g_a, key_a))
+
+        if not items_a or is_cancelled():
+            return errors
+
+        # Step 2: Always slice Ref (B) into tight 128-vertex R-tree tiles (even in Hausdorff mode!
+        # Avoids O(|A|*|B|) quadratic GEOS hausdorffDistance(unaryUnion) hangs on province-scale data).
+        src_b = _resolve_effective_source_crs(layer_b)
+        b_to_metric = build_layer_to_crs_transform(src_b, ctx.metric_crs)
+        # ref_tiles[tid] = (orig_fid, geom, key_b)
+        ref_tiles: List[Tuple[int, QgsGeometry, Optional[str]]] = []
+        idx_flags = QgsSpatialIndex.Flag.FlagStoreFeatureGeometries
+        global_index = QgsSpatialIndex(idx_flags) if not use_attr_match else None
+        indices_by_key: Dict[str, QgsSpatialIndex] = {}
+
+        total_b = max(1, int(layer_b.featureCount()))
+        loaded_b = 0
+        indexed_b = 0
+        req_b = QgsFeatureRequest()
+        req_b.setSubsetOfAttributes([idx_b] if use_attr_match else [])
+        disp_line_chunk = 128  # Balanced 128-vertex R-tree chunks (fast indexing & tight bboxes)
+
+        for feat in layer_b.getFeatures(req_b):
+            if is_cancelled():
+                return errors
+            loaded_b += 1
+            if on_sub and (loaded_b % 5000 == 0 or loaded_b == total_b):
+                on_sub(
+                    0.15 + 0.25 * min(1.0, loaded_b / total_b),
+                    f"Indexing {layer_b.name()} ({loaded_b:,}/{total_b:,}, kept {indexed_b:,})...",
+                )
+            key_b = _norm_key(feat.attribute(idx_b)) if use_attr_match else None
+            if use_attr_match and (not key_b or key_b not in valid_keys):
+                continue
+
+            geom = feat.geometry()
+            if not geom or geom.isNull() or geom.isEmpty():
+                continue
+            g_b = drop_zm(geom)
+            if b_to_metric is not None and not g_b.isEmpty():
+                g_b.transform(b_to_metric)
+            if g_b.isEmpty():
+                continue
+
+            indexed_b += 1
+            fid_b = feat.id()
+            gtype_b = QgsWkbTypes.geometryType(g_b.wkbType())
+            n_coords = g_b.constGet().nCoordinates() if g_b.constGet() is not None else 0
+            parts_to_add: List[QgsGeometry] = [g_b]
+            if gtype_b == QgsWkbTypes.GeometryType.PolygonGeometry and n_coords > SUBDIVIDE_THRESHOLD:
+                sub = g_b.subdivide(SUBDIVIDE_MAX_NODES)
+                if sub and not sub.isEmpty():
+                    sub_parts = explode_geometry(sub, QgsWkbTypes.GeometryType.PolygonGeometry)
+                    if sub_parts:
+                        parts_to_add = sub_parts
+            elif gtype_b == QgsWkbTypes.GeometryType.LineGeometry and n_coords > disp_line_chunk:
+                polylines = g_b.asMultiPolyline() if g_b.isMultipart() else [g_b.asPolyline()]
+                sliced: List[QgsGeometry] = []
+                step = disp_line_chunk - 1
+                for pl in polylines:
+                    if len(pl) < 2:
+                        continue
+                    for start in range(0, len(pl) - 1, step):
+                        sub_pts = pl[start : start + disp_line_chunk]
+                        if len(sub_pts) >= 2:
+                            sliced.append(QgsGeometry.fromPolylineXY(sub_pts))
+                if sliced:
+                    parts_to_add = sliced
+
+            target_idx = global_index
+            if use_attr_match:
+                target_idx = indices_by_key.get(key_b)
+                if target_idx is None:
+                    target_idx = QgsSpatialIndex(idx_flags)
+                    indices_by_key[key_b] = target_idx
+
+            for part_g in parts_to_add:
+                tid = len(ref_tiles)
+                ref_tiles.append((fid_b, part_g, key_b))
+                idx_feat = QgsFeature(tid)
+                idx_feat.setGeometry(part_g)
+                target_idx.addFeature(idx_feat)
+
+        t_idx = time.perf_counter()
+        log_info(
+            f"[INTER_MAX_DISPLACEMENT] Prepared {len(items_a):,} target features & "
+            f"{indexed_b:,}/{total_b:,} ref features ({len(ref_tiles):,} tiles, "
+            f"{len(indices_by_key) if use_attr_match else 1} R-tree(s)) in {t_idx - t_start:.2f}s"
+        )
+
+        if not ref_tiles and not flag_unmatched:
+            return errors
+        if is_cancelled():
+            return errors
+
+        mode_label = "BIDIRECTIONAL_HAUSDORFF" if use_hausdorff else "VERTEX_TO_REF"
+        sample_step = max(threshold * 0.5, 1.0)
+
+        def _extract_pt_lists(geom_m: QgsGeometry):
+            gtype = QgsWkbTypes.geometryType(geom_m.wkbType())
+            if gtype == QgsWkbTypes.GeometryType.LineGeometry:
+                return (geom_m.asMultiPolyline() if geom_m.isMultipart() else [geom_m.asPolyline()]), True
+            if gtype == QgsWkbTypes.GeometryType.PolygonGeometry:
+                polys = geom_m.asMultiPolygon() if geom_m.isMultipart() else [geom_m.asPolygon()]
+                return [ring for poly in polys for ring in poly], True
+            if gtype == QgsWkbTypes.GeometryType.PointGeometry:
+                return [geom_m.asMultiPoint() if geom_m.isMultipart() else [geom_m.asPoint()]], False
+            return [[QgsPointXY(v.x(), v.y()) for v in geom_m.vertices()]], False
+
+        def _iter_sample_points(pts_seq, densify_long: bool):
+            n_pts = len(pts_seq)
+            if n_pts == 0:
+                return
+            prev_pt = pts_seq[0]
+            yield prev_pt
+            for idx_p in range(1, n_pts):
+                cur_pt = pts_seq[idx_p]
+                if densify_long and threshold > 0.0:
+                    sdx = cur_pt.x() - prev_pt.x()
+                    sdy = cur_pt.y() - prev_pt.y()
+                    seg_len = math.hypot(sdx, sdy)
+                    if seg_len > threshold:
+                        n_sub = int(math.ceil(seg_len / sample_step))
+                        inv_n = 1.0 / n_sub
+                        for k in range(1, n_sub):
+                            t = k * inv_n
+                            yield QgsPointXY(prev_pt.x() + sdx * t, prev_pt.y() + sdy * t)
+                yield cur_pt
+                prev_pt = cur_pt
+
+        # Step 3: Forward Pass (Layer A -> Ref B) using last_tid cache + exact Triangle Inequality
+        def _worker_forward(chunk: List[Tuple[int, QgsGeometry, Optional[str]]], stop_ev):
+            out: List[Tuple[str, int, Optional[int], float, Optional[QgsGeometry]]] = []
+            for fid_a, g_a, key_a in chunk:
+                if stop_ev.is_set():
+                    break
+
+                if use_attr_match:
+                    target_idx = indices_by_key.get(key_a) if key_a else None
+                else:
+                    target_idx = global_index
+
+                if target_idx is None:
+                    if flag_unmatched:
+                        out.append(("UNM", fid_a, None, -1.0, g_a))
+                    continue
+
+                max_v_dist = -1.0
+                worst_pt_a = None
+                worst_tid: Optional[int] = None
+                any_within_radius = False
+                out_of_radius_pt: Optional[QgsPointXY] = None
+
+                anchor_x = 0.0
+                anchor_y = 0.0
+                budget_sq = -1.0
+                last_tid: Optional[int] = None
+                last_rg: Optional[QgsGeometry] = None
+
+                pt_lists, densify_long = _extract_pt_lists(g_a)
+                for pts in pt_lists:
+                    for pt_xy in _iter_sample_points(pts, densify_long):
+                        px = pt_xy.x()
+                        py = pt_xy.y()
+                        if budget_sq > 0.0:
+                            dx = px - anchor_x
+                            dy = py - anchor_y
+                            if (dx * dx + dy * dy) <= budget_sq:
+                                continue
+
+                        pt_g = QgsGeometry.fromPointXY(pt_xy)
+                        tid = None
+                        d = float("inf")
+
+                        if last_rg is not None:
+                            d_cached = last_rg.distance(pt_g)
+                            if d_cached <= threshold:
+                                tid = last_tid
+                                d = d_cached
+
+                        if tid is None:
+                            nn = target_idx.nearestNeighbor(pt_xy, 1, search_radius)
+                            if not nn:
+                                if out_of_radius_pt is None:
+                                    out_of_radius_pt = pt_xy
+                                budget_sq = -1.0
+                                continue
+                            tid = nn[0]
+                            rg = ref_tiles[tid][1]
+                            d = rg.distance(pt_g)
+                            last_tid = tid
+                            last_rg = rg
+
+                        any_within_radius = True
+                        if d > max_v_dist:
+                            max_v_dist = d
+                            worst_pt_a = pt_xy
+                            worst_tid = tid
+
+                        ceiling = threshold if threshold >= max_v_dist else max_v_dist
+                        margin = ceiling - d
+                        if margin > 0.0:
+                            anchor_x = px
+                            anchor_y = py
+                            budget_sq = margin * margin
+                        else:
+                            budget_sq = -1.0
+
+                if not any_within_radius:
+                    if flag_unmatched:
+                        out.append(("UNM", fid_a, None, -1.0, g_a))
+                    continue
+
+                if out_of_radius_pt is not None and search_radius > threshold and max_v_dist <= threshold:
+                    out.append((
+                        "ERR",
+                        fid_a,
+                        ref_tiles[worst_tid][0] if worst_tid is not None else None,
+                        search_radius,
+                        QgsGeometry.fromPointXY(out_of_radius_pt),
+                    ))
+                    continue
+
+                if max_v_dist < 0.0:
+                    continue
+
+                worst_ref_fid = ref_tiles[worst_tid][0] if worst_tid is not None else None
+                if max_v_dist <= threshold:
+                    out.append(("STAT", fid_a, worst_ref_fid, max_v_dist, None))
+                    continue
+
+                worst_pt_b = None
+                if worst_pt_a is not None and worst_tid is not None:
+                    np_g = ref_tiles[worst_tid][1].nearestPoint(QgsGeometry.fromPointXY(worst_pt_a))
+                    if np_g and not np_g.isEmpty():
+                        worst_pt_b = np_g.asPoint()
+
+                if worst_pt_a is not None and worst_pt_b is not None and worst_pt_a != worst_pt_b:
+                    err_g = QgsGeometry.fromPolylineXY([worst_pt_a, worst_pt_b])
+                elif worst_pt_a is not None:
+                    err_g = QgsGeometry.fromPointXY(worst_pt_a)
+                else:
+                    err_g = g_a
+                out.append(("ERR", fid_a, worst_ref_fid, max_v_dist, err_g))
+            return out
+
+        fwd_weight = 0.35 if use_hausdorff else 0.60
+
+        def _on_fwd_done(done: int, total: int, _res):
+            if on_sub and total > 0:
+                on_sub(
+                    0.40 + fwd_weight * min(1.0, done / total),
+                    f"{rule.target_layer}: checking forward A->B ({done:,}/{total:,})...",
+                )
+
+        raw_results = run_parallel_chunks(
+            items_a, _worker_forward, is_cancelled, on_chunk_done=_on_fwd_done if on_sub else None
+        )
+
+        # Track per-feature max displacement & worst error so Reverse Pass (B->A) can merge cleanly
+        feat_best_disp: Dict[int, float] = {}
+        feat_err_map: Dict[int, Tuple[Optional[int], float, QgsGeometry]] = {}
+        unmatched_list: List[Tuple[int, QgsGeometry]] = []
+
+        for kind, fid_a, ref_fid, disp, err_g in raw_results:
+            if kind == "STAT":
+                feat_best_disp[fid_a] = max(feat_best_disp.get(fid_a, 0.0), disp)
+            elif kind == "ERR" and err_g is not None:
+                feat_best_disp[fid_a] = max(feat_best_disp.get(fid_a, 0.0), disp)
+                prev = feat_err_map.get(fid_a)
+                if prev is None or disp > prev[1]:
+                    feat_err_map[fid_a] = (ref_fid, disp, err_g)
+            elif kind == "UNM" and err_g is not None:
+                unmatched_list.append((fid_a, err_g))
+
+        # Step 4 (Symmetric Hausdorff Mode): Fast O(N log N) Reverse Pass (Ref B -> Layer A).
+        # Catches source bends/promontories cut off by generalized straight chords without quadratic GEOS!
+        if use_hausdorff and not is_cancelled():
+            a_tiles: List[Tuple[int, QgsGeometry]] = []
+            a_global_idx = QgsSpatialIndex(idx_flags) if not use_attr_match else None
+            a_indices_by_key: Dict[str, QgsSpatialIndex] = {}
+
+            for fid_a, g_a, key_a in items_a:
+                if is_cancelled():
+                    return errors
+                gtype_a = QgsWkbTypes.geometryType(g_a.wkbType())
+                n_coords_a = g_a.constGet().nCoordinates() if g_a.constGet() is not None else 0
+                a_parts: List[QgsGeometry] = [g_a]
+                if gtype_a == QgsWkbTypes.GeometryType.PolygonGeometry and n_coords_a > SUBDIVIDE_THRESHOLD:
+                    sub_a = g_a.subdivide(SUBDIVIDE_MAX_NODES)
+                    if sub_a and not sub_a.isEmpty():
+                        sp = explode_geometry(sub_a, QgsWkbTypes.GeometryType.PolygonGeometry)
+                        if sp:
+                            a_parts = sp
+                elif gtype_a == QgsWkbTypes.GeometryType.LineGeometry and n_coords_a > disp_line_chunk:
+                    pls = g_a.asMultiPolyline() if g_a.isMultipart() else [g_a.asPolyline()]
+                    sl: List[QgsGeometry] = []
+                    step_a = disp_line_chunk - 1
+                    for pl in pls:
+                        if len(pl) < 2:
+                            continue
+                        for st in range(0, len(pl) - 1, step_a):
+                            sub_pts = pl[st : st + disp_line_chunk]
+                            if len(sub_pts) >= 2:
+                                sl.append(QgsGeometry.fromPolylineXY(sub_pts))
+                    if sl:
+                        a_parts = sl
+
+                a_idx = a_global_idx
+                if use_attr_match:
+                    if not key_a:
+                        continue
+                    a_idx = a_indices_by_key.get(key_a)
+                    if a_idx is None:
+                        a_idx = QgsSpatialIndex(idx_flags)
+                        a_indices_by_key[key_a] = a_idx
+
+                for part_a in a_parts:
+                    atid = len(a_tiles)
+                    a_tiles.append((fid_a, part_a))
+                    af = QgsFeature(atid)
+                    af.setGeometry(part_a)
+                    a_idx.addFeature(af)
+
+            # Pre-filter Ref (B) tiles: only inspect Ref tiles whose bbox is within search_radius of Layer (A)
+            near_ref_tiles: List[Tuple[int, QgsGeometry, Optional[str]]] = []
+            for rfid, rg, rkey in ref_tiles:
+                if is_cancelled():
+                    return errors
+                a_idx = a_indices_by_key.get(rkey) if use_attr_match else a_global_idx
+                if a_idx is None:
+                    continue
+                rbb = rg.boundingBox()
+                qbb = QgsRectangle(
+                    rbb.xMinimum() - search_radius,
+                    rbb.yMinimum() - search_radius,
+                    rbb.xMaximum() + search_radius,
+                    rbb.yMaximum() + search_radius,
+                )
+                if a_idx.intersects(qbb):
+                    near_ref_tiles.append((rfid, rg, rkey))
+
+            def _worker_reverse(chunk: List[Tuple[int, QgsGeometry, Optional[str]]], stop_ev):
+                rev_hits: List[Tuple[int, int, float, QgsGeometry]] = []
+                for rfid, rg, rkey in chunk:
+                    if stop_ev.is_set():
+                        break
+                    a_idx = a_indices_by_key.get(rkey) if use_attr_match else a_global_idx
+                    if a_idx is None:
+                        continue
+
+                    anchor_x = 0.0
+                    anchor_y = 0.0
+                    budget_sq = -1.0
+                    last_atid: Optional[int] = None
+                    last_ag: Optional[QgsGeometry] = None
+
+                    # Per-tile worst reverse shift grouped by nearest fid_a
+                    local_best: Dict[int, Tuple[float, QgsPointXY, int]] = {}
+                    pt_lists_b, _ = _extract_pt_lists(rg)
+                    for pts in pt_lists_b:
+                        for pt_xy in pts:
+                            px = pt_xy.x()
+                            py = pt_xy.y()
+                            if budget_sq > 0.0:
+                                dx = px - anchor_x
+                                dy = py - anchor_y
+                                if (dx * dx + dy * dy) <= budget_sq:
+                                    continue
+
+                            pt_g = QgsGeometry.fromPointXY(pt_xy)
+                            atid = None
+                            d = float("inf")
+
+                            if last_ag is not None:
+                                d_cached = last_ag.distance(pt_g)
+                                if d_cached <= threshold:
+                                    atid = last_atid
+                                    d = d_cached
+
+                            if atid is None:
+                                nn = a_idx.nearestNeighbor(pt_xy, 1, search_radius)
+                                if not nn:
+                                    budget_sq = -1.0
+                                    continue
+                                atid = nn[0]
+                                ag = a_tiles[atid][1]
+                                d = ag.distance(pt_g)
+                                last_atid = atid
+                                last_ag = ag
+
+                            if d > threshold:
+                                fid_a = a_tiles[atid][0]
+                                prev_h = local_best.get(fid_a)
+                                if prev_h is None or d > prev_h[0]:
+                                    local_best[fid_a] = (d, pt_xy, atid)
+                                budget_sq = -1.0
+                            else:
+                                margin = threshold - d
+                                if margin > 0.0:
+                                    anchor_x = px
+                                    anchor_y = py
+                                    budget_sq = margin * margin
+                                else:
+                                    budget_sq = -1.0
+
+                    for fid_a, (d_max, pt_b, atid) in local_best.items():
+                        np_a = a_tiles[atid][1].nearestPoint(QgsGeometry.fromPointXY(pt_b))
+                        pt_a = np_a.asPoint() if (np_a and not np_a.isEmpty()) else None
+                        if pt_a is not None and pt_a != pt_b:
+                            err_g = QgsGeometry.fromPolylineXY([pt_b, pt_a])
+                        else:
+                            err_g = QgsGeometry.fromPointXY(pt_b)
+                        rev_hits.append((fid_a, rfid, d_max, err_g))
+                return rev_hits
+
+            def _on_rev_done(done: int, total: int, _res):
+                if on_sub and total > 0:
+                    on_sub(
+                        0.75 + 0.25 * min(1.0, done / total),
+                        f"{rule.target_layer}: checking reverse B->A ({done:,}/{total:,} ref tiles)...",
+                    )
+
+            if near_ref_tiles:
+                rev_results = run_parallel_chunks(
+                    near_ref_tiles,
+                    _worker_reverse,
+                    is_cancelled,
+                    on_chunk_done=_on_rev_done if on_sub else None,
+                )
+                for fid_a, rfid, d_rev, err_g in rev_results:
+                    feat_best_disp[fid_a] = max(feat_best_disp.get(fid_a, 0.0), d_rev)
+                    prev = feat_err_map.get(fid_a)
+                    if prev is None or d_rev > prev[1]:
+                        feat_err_map[fid_a] = (rfid, d_rev, err_g)
+
+        for fid_a, (ref_fid, disp, err_g) in feat_err_map.items():
+            ref_note = f", nearest ref FID {ref_fid}" if ref_fid is not None else ""
+            errors.append(
+                make_error(
+                    ctx=ctx,
+                    source_name=source_name,
+                    source_path=source_path,
+                    layer_name=rule.target_layer,
+                    rule_type="INTER_MAX_DISPLACEMENT",
+                    feature_id=str(fid_a),
+                    ref_feature_id=str(ref_fid) if ref_fid is not None else None,
+                    ref_layer_name=rule.reference_layer,
+                    severity=rule.severity,
+                    description=(
+                        f"Feature FID {fid_a} displacement {disp:.3f} m exceeds max {threshold:g} m "
+                        f"({mode_label}{ref_note})"
+                    ),
+                    metric_geom=err_g,
+                )
+            )
+
+        for fid_a, err_g in unmatched_list:
+            errors.append(
+                make_error(
+                    ctx=ctx,
+                    source_name=source_name,
+                    source_path=source_path,
+                    layer_name=rule.target_layer,
+                    rule_type="INTER_MAX_DISPLACEMENT",
+                    feature_id=str(fid_a),
+                    ref_layer_name=rule.reference_layer,
+                    severity=rule.severity,
+                    description=(
+                        f"Feature FID {fid_a} has no matching feature in '{rule.reference_layer}' "
+                        f"within {search_radius:g} m search radius"
+                    ),
+                    metric_geom=err_g,
+                )
+            )
+
+        matched_disps = list(feat_best_disp.values())
+
+        if matched_disps:
+            n_m = len(matched_disps)
+            mean_d = sum(matched_disps) / n_m
+            max_d = max(matched_disps)
+            rmse = math.sqrt(sum(d * d for d in matched_disps) / n_m)
+            ce90 = 1.5175 * rmse
+            log_info(
+                f"[INTER_MAX_DISPLACEMENT] {rule.target_layer} vs {rule.reference_layer} ({mode_label}): "
+                f"matched={n_m:,}, flagged={len(errors):,}, mean={mean_d:.3f}m, max={max_d:.3f}m, "
+                f"RMSE={rmse:.3f}m, indicative CE90={ce90:.3f}m"
+            )
+
         return errors

@@ -101,8 +101,12 @@ Setiap rilis dirancang fokus, teruji otomatis di PyQGIS, bebas temuan Bandit/Qt6
   4. **`INTER_POLYGON_MATCH` / `INTER_POLYGON_DISJOINT`**: Validasi kecocokan geometri poligon lintas layer (termasuk parameter rasio overlap minimum `%`) serta larangan poligon tertentu berada di dalam poligon referensi (mis. tubuh air darat PL vs Perairan, PL non-laut vs Pulau Laut).
   5. **`INTER_POINT_MUST_COINCIDE_POINT`**: Titik pada Layer A harus berimpit tepat (dalam toleransi) dengan titik pada Layer B (mis. titik relief gunung/bukit vs titik tinggi, atau pergeseran titik hasil generalisasi).
 
-#### 3. `v2.3.0` — Validasi Generalisasi & Audit Skema/Domain (*Kelompok C & D*)
+#### 3. `v2.3.0` — Selesai: Validasi Generalisasi, Audit Skema Tab 1, Aturan Atribut/Domain Tab 2 & Dokumentasi User Guide (*Kelompok C & D*)
 - **Kelompok C — Validasi Pergeseran Geometri (`INTER_MAX_DISPLACEMENT`)**:
-  - Menghitung pergeseran maksimum (Hausdorff / jarak vertex) antara geometri hasil simplifikasi/generalisasi terhadap layer sumber (mis. toleransi `0 m` untuk titik, `≤ 15 m` untuk kontur/jalan/KA, serta estimasi indikatif CE90).
-- **Kelompok D — Audit Skema & Domain Atribut (Peningkatan Tab 1 Data Audit)**:
-  - **Schema & Domain Validator**: Komparasi struktur layer/field terhadap template skema JSON/GPKG, deteksi otomatis atribut `NULL`/kosong (mis. `FCODE`), validasi daftar nilai domain, serta validasi kelipatan nilai numerik (mis. interval kontur selang 20 m & indeks 100 m).
+  - Mendukung Point, Line, Polygon dengan per-key C++ `QgsSpatialIndex(FlagStoreFeatureGeometries)`, potongan 128-simpul, `last_tid` tile cache, optimasi eksak *Triangle Inequality*, sampling otomatis segmen lurus panjang, mode 1 arah (ekuivalen *Buffer + Erase*) & mode 2 arah **Bidirectional R-Tree Hausdorff ($O((|A|+|B|)\log N)$)**, marker vektor pergeseran, serta pencatatan otomatis **Mean, Max, RMSE, & indikatif CE90** di `topoaudit.log`.
+- **Kelompok D — Audit Skema di Tab 1 & 3 Aturan Atribut/Domain di Tab 2 (Total 29 Aturan Bawaan)**:
+  - **Tab 1 (`Data Audit`)**: Baris opsional `Schema:` (`.json` / referensi `.gdb`/`.gpkg`/`.shp`/`.geojson`) yang memvalidasi struktur per sumber/folder secara otomatis + **`Pair...`** (*Check Matched Only* sebelum Run Audit + visual target dropdown), **`Save Tpl`**, status `SCHEMA ERR (N)`, & `SchemaReportDialog` (Excel/CSV).
+  - **Tab 2 (`Topology QC`)**: 3 aturan atribut bawaan (`ATTR_NOT_NULL` multi-field, `ATTR_DOMAIN_VALUES` dengan deteksi otomatis QGIS `ValueMap` / GDB / GPKG domain + tombol `Pick (N)`, dan `ATTR_NUMERIC_INTERVAL` kelipatan/rentang numerik) lengkap dengan ilustrasi vektor, Map Preview, Save/Load JSON, dan ekspor GPKG/Excel/CSV.
+- **Dokumentasi & Pemolesan UI**:
+  - Menyusun `docs/USER_GUIDE.md` lengkap (panduan seluruh fitur, 29 aturan, algoritma, rekomendasi parameter, Measurement CRS, Interactive Repair) + tombol **`User Guide`** di header.
+  - Perbaikan layout tetap `AddRuleDialog` (bebas *jumping* & deskripsi tidak terpotong) dan penyusutan tinggi minimum `TopoAuditDockWidget` (`832 px` → `446 px`) agar progress bar selalu tampil pada mode Dock, Pop-Out, dan Maximize.

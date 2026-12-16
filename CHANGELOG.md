@@ -2,6 +2,29 @@
 
 All notable changes to **TopoAudit** are documented in this file.
 
+## [2.3.0] — 2026-12-16
+
+### Added
+- **Generalization & Positional Displacement Rule (`INTER_MAX_DISPLACEMENT`)** (`topology/rules_interlayer_ext.py`, `ui/rule_illustrations.py`):
+  - Measures metric displacement between evaluated/generalized features (Layer A) and source/reference features (Ref B) for **Point, Line, and Polygon** layers.
+  - Configurable `max_displacement` (m), `search_radius` (m), `use_hausdorff` (fast $O((|A|+|B|) \log N)$ Bidirectional R-tree Symmetric Hausdorff mode without quadratic GEOS stalls), `match_attribute_field` (automatically skips irrelevant Ref B features before projection and builds per-key R-trees), and `flag_unmatched`.
+  - Uses `QgsSpatialIndex(FlagStoreFeatureGeometries)`, 128-vertex reference slicing, `last_tid` tile cache, exact **Triangle Inequality** vertex skipping, and automatic interior sampling on long simplified segments.
+  - Renders displacement vector segments on the Map Canvas and logs **Mean, Max, RMSE, and indicative CE90 (`1.5175 × RMSE`)** to `topoaudit.log`.
+- **3 First-Class Attribute & Domain Validation Rules in Tab 2 (Now 29 Built-In Rules)** (`topology/rules_attribute.py`, `ui/rule_illustrations.py`, `ui/dialogs.py`):
+  - **`ATTR_NOT_NULL`**: Multi-field single-pass check (`field_names` multi-select dropdown + `check_whitespace`) flagging features with NULL or empty values in one or more mandatory columns.
+  - **`ATTR_DOMAIN_VALUES`**: Validates attribute values against an allowed domain list; automatically extracts **QGIS `ValueMap` / FileGDB / GeoPackage coded-value domains** during Tab 1 Audit (and from loaded Schema Templates) with auto-fill + interactive **`Pick (N)`** checklist showing both code and description.
+  - **`ATTR_NUMERIC_INTERVAL`**: Validates numeric step/interval multiples (e.g. contour intervals 5/10/20/100 m) and optional `[Min, Max]` range bounds.
+  - Full Tab 2 integration: Save/Load Rules JSON presets, live Map Preview, Click-to-Zoom & Flash, 2-Way Map Selection, 5-Way cascading filters, and GPKG/Excel/CSV export.
+- **Optional Schema Template Validation Integrated into Tab 1 Data Audit** (`core/schema_validator.py`, `ui/schema_dialog.py`, `ui/dock_widget.py`):
+  - Compare audited layers (Active QGIS Project, Single File/GDB, or Batch Folder multi-GDB) against a `.json` schema template or a reference `.gdb`/`.gpkg`/`.shp`/`.geojson` dataset.
+  - Includes **`Pair...`** (`TemplateLayerMappingDialog` with **`Check Matched Only`** working even before the first Audit run and visual target pairing), **`Save Tpl`** (exports starter `.json` template including detected domains), inline **`SCHEMA ERR (N)`** status badges & filter, and **`Schema Report`** dialog with Excel/CSV export.
+- **Documentation & Header `User Guide` Button** (`docs/USER_GUIDE.md`, `ui/dock_widget.py`):
+  - Added comprehensive online User Guide & Technical Reference covering all UI workflows, all 29 rules, underlying algorithms, parameter recommendations, Measurement CRS, and Interactive Repair, accessible via the **`User Guide`** button in the TopoAudit header.
+
+### Fixed & Improved
+- Stabilized `AddRuleDialog` layout with fixed-height Preview Card (`176 px`) and always-visible scrollable `Advanced Parameters` container (`132 px`) so long descriptions never clip and rule/layer lists never jump vertically when switching rules.
+- Reduced `TopoAuditDockWidget` minimum vertical size hint (`832 px` → `446 px`) so the bottom status bar and progress bar remain visible in Docked, Pop-Out, and Maximized modes on compact laptop screens.
+
 ## [2.2.0] — 2026-12-13
 
 ### Added

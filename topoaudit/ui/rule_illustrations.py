@@ -509,6 +509,114 @@ class RuleIllustrationWidget(QtWidgets.QWidget):
         p.setPen(QtGui.QColor(self._pal["illus_red_text"]))
         p.drawText(QtCore.QRectF(108, 42, 60, 16), QtCore.Qt.AlignLeft, "< d min")
 
+    def _draw_inter_max_displacement(self, p: QtGui.QPainter, w: int, h: int):
+        # Teal reference source line (Ref B)
+        ref_pts = [
+            QtCore.QPointF(24, 68),
+            QtCore.QPointF(70, 56),
+            QtCore.QPointF(112, 62),
+            QtCore.QPointF(172, 42),
+        ]
+        p.setPen(self._pen_teal(2.2))
+        for i in range(len(ref_pts) - 1):
+            p.drawLine(ref_pts[i], ref_pts[i + 1])
+
+        # Blue generalized / shifted line (Feature A)
+        eval_pts = [
+            QtCore.QPointF(24, 64),
+            QtCore.QPointF(72, 48),
+            QtCore.QPointF(114, 24),
+            QtCore.QPointF(172, 38),
+        ]
+        p.setPen(self._pen_blue(2.2))
+        for i in range(len(eval_pts) - 1):
+            p.drawLine(eval_pts[i], eval_pts[i + 1])
+
+        # Bold red displacement vector between shifted vertex and nearest ref point
+        p.setPen(QtGui.QPen(QtGui.QColor(self._pal["illus_red"]), 2.2, QtCore.Qt.DashLine))
+        p.drawLine(QtCore.QPointF(114, 24), QtCore.QPointF(112, 62))
+        self._draw_error_dot(p, 114, 24, 4.5)
+        self._draw_error_dot(p, 112, 62, 3.5)
+
+        font = QtGui.QFont()
+        font.setPointSize(7)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_red"]))
+        p.drawText(QtCore.QRectF(120, 34, 64, 16), QtCore.Qt.AlignLeft, "> d max")
+
+    def _draw_attr_not_null(self, p: QtGui.QPainter, w: int, h: int):
+        # Mini attribute table with one highlighted NULL cell
+        p.setPen(self._pen_blue(1.5))
+        p.setBrush(QtGui.QColor(37, 99, 235, 22))
+        p.drawRoundedRect(QtCore.QRectF(26, 16, 148, 70), 4, 4)
+        p.drawLine(26, 36, 174, 36)
+        p.drawLine(86, 16, 86, 86)
+
+        font = QtGui.QFont()
+        font.setPointSize(7)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_blue_dark"]))
+        p.drawText(QtCore.QRectF(30, 18, 52, 16), QtCore.Qt.AlignCenter, "FID")
+        p.drawText(QtCore.QRectF(90, 18, 80, 16), QtCore.Qt.AlignCenter, "CODE")
+
+        font.setBold(False)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_legend_fg"]))
+        p.drawText(QtCore.QRectF(30, 40, 52, 16), QtCore.Qt.AlignCenter, "101")
+        p.drawText(QtCore.QRectF(90, 40, 80, 16), QtCore.Qt.AlignCenter, "AB01")
+        p.drawText(QtCore.QRectF(30, 62, 52, 16), QtCore.Qt.AlignCenter, "102")
+
+        p.setPen(self._pen_red(1.8))
+        p.setBrush(QtGui.QColor(220, 38, 38, 45))
+        p.drawRoundedRect(QtCore.QRectF(92, 60, 76, 20), 3, 3)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_red"]))
+        p.drawText(QtCore.QRectF(92, 60, 76, 20), QtCore.Qt.AlignCenter, "NULL !")
+
+    def _draw_attr_domain_values(self, p: QtGui.QPainter, w: int, h: int):
+        p.setPen(self._pen_blue(1.5))
+        p.setBrush(QtGui.QColor(37, 99, 235, 22))
+        p.drawRoundedRect(QtCore.QRectF(22, 16, 156, 70), 4, 4)
+
+        font = QtGui.QFont()
+        font.setPointSize(7)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor(self._pal["illus_blue_dark"]))
+        p.drawText(QtCore.QRectF(28, 20, 144, 16), QtCore.Qt.AlignLeft, "Domain: { A, B, C }")
+
+        p.setPen(QtGui.QColor(self._pal["illus_teal"]))
+        p.drawText(QtCore.QRectF(28, 42, 66, 16), QtCore.Qt.AlignLeft, "Val: A  OK")
+
+        p.setPen(self._pen_red(1.8))
+        p.setBrush(QtGui.QColor(220, 38, 38, 45))
+        p.drawRoundedRect(QtCore.QRectF(28, 60, 144, 20), 3, 3)
+        p.setPen(QtGui.QColor(self._pal["illus_red"]))
+        p.drawText(QtCore.QRectF(28, 60, 144, 20), QtCore.Qt.AlignCenter, "Val: Z  (Invalid)")
+
+    def _draw_attr_numeric_interval(self, p: QtGui.QPainter, w: int, h: int):
+        # Number line ticks: 0, 20, 40, 60 with an off-interval point at 35
+        p.setPen(self._pen_blue(2.0))
+        p.drawLine(24, 56, 176, 56)
+        font = QtGui.QFont()
+        font.setPointSize(7)
+        font.setBold(True)
+        p.setFont(font)
+        for x, lbl in ((34, "0"), (76, "20"), (118, "40"), (160, "60")):
+            p.setPen(self._pen_blue(1.8))
+            p.drawLine(x, 50, x, 62)
+            p.setPen(QtGui.QColor(self._pal["illus_blue_dark"]))
+            p.drawText(QtCore.QRectF(x - 14, 64, 28, 16), QtCore.Qt.AlignCenter, lbl)
+
+        self._draw_error_dot(p, 106, 56, 5.0)
+        p.setPen(QtGui.QColor(self._pal["illus_red"]))
+        p.drawText(QtCore.QRectF(80, 22, 54, 18), QtCore.Qt.AlignCenter, "35 (!)")
+        p.setPen(QtGui.QPen(QtGui.QColor(self._pal["illus_red"]), 1.6, QtCore.Qt.DashLine))
+        p.drawLine(106, 38, 106, 50)
+
     def _draw_default(self, p: QtGui.QPainter, w: int, h: int):
         p.setPen(self._pen_blue(2.0))
         p.setBrush(QtGui.QColor(37, 99, 235, 30))

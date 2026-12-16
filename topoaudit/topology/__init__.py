@@ -14,6 +14,7 @@ from . import rules_point  # noqa: F401
 from . import rules_interlayer  # noqa: F401
 from . import rules_interlayer_ext  # noqa: F401
 from . import rules_morphology  # noqa: F401
+from . import rules_attribute  # noqa: F401
 
 __all__ = [
     "BaseTopologyRule",

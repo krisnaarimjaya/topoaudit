@@ -13,15 +13,23 @@ from typing import Dict, List, Optional
 from qgis.PyQt import QtCore, QtGui, QtWidgets
 from qgis.core import QgsProject, QgsVectorLayer
 
-from ..core.audit_engine import audit_sources
+from ..core.audit_engine import _list_sublayers, audit_sources
 from ..core.data_source import (
     QGIS_PROJECT_SOURCE_ID,
     DataSourceItem,
     discover_sources,
+    get_active_qgis_vector_layers,
     open_vector_layer,
 )
 from ..core.logger import get_log_file_path, log_info
 from ..core.models import AuditRecord, TopologyError, TopologyRule
+from ..core.schema_validator import (
+    SchemaValidationIssue,
+    build_schema_template_from_records,
+    load_schema_template,
+    save_schema_template,
+    validate_schema_by_source,
+)
 from ..exporters.report_exporter import (
     HAS_OPENPYXL,
     export_audit_csv,
@@ -35,6 +43,7 @@ from ..topology.fixer import apply_fixes, get_available_fixes, resolve_project_l
 from ..topology.runner import run_topology_validation
 from .dialogs import AddRuleDialog, EditRuleDialog, FieldDetailDialog
 from .map_preview import MapPreviewManager
+from .schema_dialog import SchemaReportDialog, TemplateLayerMappingDialog
 from .theme import get_theme_palette, is_dark_theme
 
 
@@ -220,6 +229,12 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
             self.showMaximized()
         self._sync_window_buttons()
 
+    def _open_user_guide(self):
+        """Open the online TopoAudit User Guide & Rules Reference in the default browser."""
+        QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl("https://github.com/krisnaarimjaya/topoaudit/blob/main/docs/USER_GUIDE.md")
+        )
+
     def _open_log_file(self):
         """Open persistent topoaudit.log in the default text editor (Shift+click opens folder)."""
         log_path = get_log_file_path()
@@ -322,6 +337,14 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         h_lay.addLayout(title_col)
         h_lay.addStretch()
 
+        self.btn_user_guide = QtWidgets.QPushButton("User Guide")
+        self.btn_user_guide.setObjectName("headerBtn")
+        self.btn_user_guide.setToolTip(
+            "Open the online TopoAudit User Guide & Rules Reference on GitHub"
+        )
+        self.btn_user_guide.clicked.connect(self._open_user_guide)
+        h_lay.addWidget(self.btn_user_guide)
+
         self.btn_open_log = QtWidgets.QPushButton("Log")
         self.btn_open_log.setObjectName("headerBtn")
         self.btn_open_log.setToolTip("Open topoaudit.log (Shift+Click to open log folder)")
@@ -341,10 +364,13 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         main_layout.addWidget(header)
         self._sync_window_buttons()
 
-        # Tabs
+        # Tabs (Clean 2-Tab architecture: 1. Data Audit [+ Optional Schema], 2. Topology & Attribute QC)
         self.tabs = QtWidgets.QTabWidget()
         self.tab_audit = QtWidgets.QWidget()
         self.tab_topo = QtWidgets.QWidget()
+        self._schema_template: Optional[dict] = None
+        self._schema_layer_selection: Optional[Dict[str, str]] = None
+        self._schema_issues: List[SchemaValidationIssue] = []
         self._setup_tab_audit()
         self._setup_tab_topology()
         self.tabs.addTab(self.tab_audit, "1. Data Audit")
@@ -419,6 +445,47 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.path_row_widget.setVisible(False)
         lay.addWidget(self.path_row_widget)
 
+        # Optional Schema Template row (checks every audited source/GDB against a schema template)
+        schema_row = QtWidgets.QHBoxLayout()
+        schema_row.setSpacing(4)
+        schema_lbl = QtWidgets.QLabel("Schema:")
+        schema_lbl.setToolTip(
+            "Optional: load a .json schema template or reference .gpkg/.gdb to automatically validate "
+            "layer/field/geometry/SRID structure across every audited source or folder"
+        )
+        schema_row.addWidget(schema_lbl)
+        self.schema_tpl_input = QtWidgets.QLineEdit()
+        self.schema_tpl_input.setReadOnly(True)
+        self.schema_tpl_input.setPlaceholderText("Optional: .json / .gpkg / .gdb schema template...")
+        self.schema_tpl_input.setToolTip(
+            "When set, Run Audit automatically checks every audited layer/GDB against this schema template"
+        )
+        schema_row.addWidget(self.schema_tpl_input, 1)
+
+        self.btn_schema_file = QtWidgets.QPushButton("File...")
+        self.btn_schema_file.setToolTip("Load a .json schema template or reference .gpkg / .shp / .geojson file")
+        self.btn_schema_file.clicked.connect(self._browse_schema_template_file)
+        schema_row.addWidget(self.btn_schema_file)
+
+        self.btn_schema_gdb = QtWidgets.QPushButton(".gdb...")
+        self.btn_schema_gdb.setToolTip("Load a reference File Geodatabase (.gdb) as a schema template")
+        self.btn_schema_gdb.clicked.connect(self._browse_schema_template_gdb)
+        schema_row.addWidget(self.btn_schema_gdb)
+
+        self.btn_schema_pair = QtWidgets.QPushButton("Pair...")
+        self.btn_schema_pair.setToolTip("Select specific template layers and pair renamed audited layers")
+        self.btn_schema_pair.setEnabled(False)
+        self.btn_schema_pair.clicked.connect(self._open_schema_layer_pairing)
+        schema_row.addWidget(self.btn_schema_pair)
+
+        self.btn_schema_clear = QtWidgets.QPushButton("×")
+        self.btn_schema_clear.setFixedWidth(24)
+        self.btn_schema_clear.setToolTip("Clear loaded schema template")
+        self.btn_schema_clear.setEnabled(False)
+        self.btn_schema_clear.clicked.connect(self._clear_schema_template)
+        schema_row.addWidget(self.btn_schema_clear)
+        lay.addLayout(schema_row)
+
         # Stat cards
         cards = QtWidgets.QHBoxLayout()
         cards.setSpacing(4)
@@ -441,7 +508,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         f_row.addWidget(self.audit_search, 1)
 
         self.audit_status_filter = QtWidgets.QComboBox()
-        self.audit_status_filter.addItems(["All", "OK", "EMPTY (0)", "NO SRID"])
+        self.audit_status_filter.addItems(["All", "OK", "EMPTY (0)", "NO SRID", "SCHEMA ERR"])
         self.audit_status_filter.currentIndexChanged.connect(self._filter_audit_table)
         f_row.addWidget(self.audit_status_filter)
         lay.addLayout(f_row)
@@ -454,6 +521,19 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.btn_load_to_map.setEnabled(False)
         self.btn_load_to_map.clicked.connect(self._load_selected_audit_layers_to_map)
         ax_row.addWidget(self.btn_load_to_map)
+
+        self.btn_schema_report = QtWidgets.QPushButton("Schema Report")
+        self.btn_schema_report.setToolTip("View detailed structural schema validation issues across audited sources")
+        self.btn_schema_report.setVisible(False)
+        self.btn_schema_report.clicked.connect(self._open_schema_report_dialog)
+        ax_row.addWidget(self.btn_schema_report)
+
+        self.btn_export_tpl = QtWidgets.QPushButton("Save Tpl")
+        self.btn_export_tpl.setToolTip("Save current audited layer structure as a starter .json schema template")
+        self.btn_export_tpl.setEnabled(False)
+        self.btn_export_tpl.clicked.connect(self._export_schema_template_from_audit)
+        ax_row.addWidget(self.btn_export_tpl)
+
         ax_row.addStretch()
         self.btn_audit_xlsx = QtWidgets.QPushButton("Excel")
         self.btn_audit_xlsx.setToolTip("Export Audit Report to Excel (.xlsx)")
@@ -485,6 +565,8 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.audit_table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.audit_table.customContextMenuRequested.connect(self._on_audit_context_menu)
         self.audit_table.setSortingEnabled(True)
+        self.audit_table.setMinimumHeight(56)
+        self.audit_table.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
         self._configure_table_scrolling(self.audit_table)
         self.audit_table.cellDoubleClicked.connect(self._on_audit_row_double_clicked)
         lay.addWidget(self.audit_table, 1)
@@ -599,7 +681,8 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.rule_table.setColumnWidth(6, 76)
         self.rule_table.setColumnWidth(7, 140)
         self.rule_table.setColumnWidth(8, 108)
-        self.rule_table.setMinimumHeight(90)
+        self.rule_table.setMinimumHeight(56)
+        self.rule_table.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
         rules_lay.addWidget(self.rule_table, 1)
 
         self.topo_splitter.addWidget(rules_pane)
@@ -750,6 +833,8 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.error_table.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.error_table.customContextMenuRequested.connect(self._on_error_context_menu)
         self.error_table.setSortingEnabled(True)
+        self.error_table.setMinimumHeight(56)
+        self.error_table.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
         self._configure_table_scrolling(self.error_table)
         self.error_table.setColumnWidth(0, 44)
         self.error_table.setColumnWidth(1, 130)
@@ -763,7 +848,9 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         errors_lay.addWidget(self.error_table, 1)
 
         self.topo_splitter.addWidget(errors_pane)
-        self.topo_splitter.setSizes([155, 345])
+        self.topo_splitter.setSizes([140, 260])
+        self.topo_splitter.setMinimumHeight(140)
+        self.topo_splitter.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
         lay.addWidget(self.topo_splitter, 1)
 
         ts_row = QtWidgets.QHBoxLayout()
@@ -917,6 +1004,10 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self.btn_audit_xlsx.setEnabled(len(records) > 0 and HAS_OPENPYXL)
         self.btn_audit_csv.setEnabled(len(records) > 0)
         self.btn_load_to_map.setEnabled(len(records) > 0)
+        self.btn_export_tpl.setEnabled(len(records) > 0)
+
+        # If a schema template is configured, automatically validate structure across all audited sources
+        self._run_inline_schema_check()
 
         self.card_sources.value_label.setText(f"{stats.get('total_sources', 0):,}")
         self.card_layers.value_label.setText(f"{stats.get('total_layers', 0):,}")
@@ -952,6 +1043,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
                 or (st == 1 and qc == "OK")
                 or (st == 2 and "EMPTY" in qc)
                 or (st == 3 and "NO SRID" in qc)
+                or (st == 4 and "SCHEMA" in qc)
             )
             self.audit_table.setRowHidden(row, not (match_q and match_st))
 
@@ -1012,6 +1104,181 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         if failed:
             parts.append(f"{failed} failed to open.")
         self.audit_status_lbl.setText(" ".join(parts))
+
+    # ------------------------------------------------------------------
+    # Tab 1 Optional Schema Template Validation Handlers
+    # ------------------------------------------------------------------
+
+    def _browse_schema_template_file(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "Select Schema Template or Reference Spatial File",
+            "",
+            "Templates & Spatial Files (*.json *.gpkg *.shp *.geojson);;JSON Templates (*.json);;All Files (*)",
+        )
+        if path:
+            self._load_schema_template_path(path)
+
+    def _browse_schema_template_gdb(self):
+        path = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Select Reference File Geodatabase (.gdb)"
+        )
+        if path:
+            self._load_schema_template_path(path)
+
+    def _load_schema_template_path(self, path: str):
+        try:
+            tpl = load_schema_template(path)
+            self._schema_template = tpl
+            self._schema_layer_selection = None
+            self.schema_tpl_input.setText(path)
+            self.btn_schema_pair.setEnabled(True)
+            self.btn_schema_clear.setEnabled(True)
+            n_l = len(tpl.get("layers", []))
+            self.audit_status_lbl.setText(
+                f"Schema template loaded: {os.path.basename(path)} ({n_l} layer(s))."
+            )
+            if self.audit_records:
+                self._run_inline_schema_check()
+        except Exception as exc:
+            self._schema_template = None
+            self._schema_layer_selection = None
+            self.btn_schema_pair.setEnabled(False)
+            self.btn_schema_clear.setEnabled(False)
+            QtWidgets.QMessageBox.warning(self, "Schema Template Error", str(exc))
+
+    def _clear_schema_template(self):
+        self._schema_template = None
+        self._schema_layer_selection = None
+        self._schema_issues = []
+        self.schema_tpl_input.clear()
+        self.btn_schema_pair.setEnabled(False)
+        self.btn_schema_clear.setEnabled(False)
+        self.btn_schema_report.setVisible(False)
+        # Restore original base QC labels in Tab 1 table
+        pal = get_theme_palette(self)
+        for row in range(self.audit_table.rowCount()):
+            no_item = self.audit_table.item(row, 0)
+            rec = no_item.data(QtCore.Qt.UserRole) if no_item else None
+            if isinstance(rec, AuditRecord):
+                qc_item = self.audit_table.item(row, 12)
+                if qc_item:
+                    qc_item.setText(rec.qc_status)
+                    qc_item.setToolTip("")
+                    qc_item.setForeground(
+                        QtGui.QBrush(QtGui.QColor(pal["status_ok"] if rec.qc_status == "OK" else pal["status_crit"]))
+                    )
+        self._filter_audit_table()
+        self.audit_status_lbl.setText("Schema template cleared.")
+
+    def _open_schema_layer_pairing(self):
+        if not self._schema_template:
+            return
+        audited_names = sorted({r.layer_name for r in self.audit_records})
+        if not audited_names:
+            # Discover candidate layer names immediately before Run Audit so user only needs 1 Audit run!
+            mode = self.audit_mode_combo.currentIndex()
+            if mode == 0:
+                audited_names = sorted({lyr.name() for lyr in get_active_qgis_vector_layers()})
+            else:
+                p = self.path_input.text().strip()
+                if p and os.path.exists(p):
+                    found = set()
+                    for src in discover_sources(p):
+                        found.update(_list_sublayers(src))
+                    audited_names = sorted(found)
+
+        dlg = TemplateLayerMappingDialog(
+            template_layers=self._schema_template.get("layers", []),
+            audited_layer_names=audited_names,
+            current_selection=self._schema_layer_selection,
+            parent=self,
+        )
+        if dlg.exec() == QtWidgets.QDialog.Accepted:
+            self._schema_layer_selection = dlg.get_selection()
+            if self.audit_records:
+                self._run_inline_schema_check()
+
+    def _export_schema_template_from_audit(self):
+        if not self.audit_records:
+            return
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self,
+            "Save Starter Schema Template JSON",
+            "topoaudit_schema_template.json",
+            "JSON Files (*.json)",
+        )
+        if not path:
+            return
+        tpl = build_schema_template_from_records(self.audit_records, strict_extra_layers=False, include_srid=True)
+        save_schema_template(tpl, path)
+        QtWidgets.QMessageBox.information(self, "Template Saved", f"Saved schema template to:\n{path}")
+
+    def _run_inline_schema_check(self):
+        if not self._schema_template or not self.audit_records:
+            self._schema_issues = []
+            self.btn_schema_report.setVisible(False)
+            return
+
+        tpl = dict(self._schema_template)
+        tpl["strict_extra_layers"] = True
+        if self._schema_layer_selection is not None:
+            filtered_specs = []
+            for lspec in self._schema_template.get("layers", []):
+                lname = str(lspec.get("layer_name", "")).strip()
+                if lname in self._schema_layer_selection:
+                    spec_copy = dict(lspec)
+                    paired = self._schema_layer_selection[lname]
+                    if paired:
+                        spec_copy["target_layer"] = paired
+                    filtered_specs.append(spec_copy)
+            tpl["layers"] = filtered_specs
+
+        issues = validate_schema_by_source(self.audit_records, tpl, structural_only=True)
+        self._schema_issues = issues
+
+        # Index issues by (source_name, layer_name_lower) to annotate Tab 1 QC column
+        by_src_layer: Dict[tuple, List[SchemaValidationIssue]] = {}
+        for iss in issues:
+            key = (iss.source_name, iss.layer_name.lower())
+            by_src_layer.setdefault(key, []).append(iss)
+
+        pal = get_theme_palette(self)
+        for row in range(self.audit_table.rowCount()):
+            no_item = self.audit_table.item(row, 0)
+            rec = no_item.data(QtCore.Qt.UserRole) if no_item else None
+            qc_item = self.audit_table.item(row, 12)
+            if not isinstance(rec, AuditRecord) or qc_item is None:
+                continue
+            l_issues = by_src_layer.get((rec.source_name, rec.layer_name.lower()), [])
+            if l_issues:
+                has_crit = any(i.severity == "CRITICAL" for i in l_issues)
+                badge = f"SCHEMA ERR ({len(l_issues)})"
+                qc_text = badge if rec.qc_status == "OK" else f"{rec.qc_status} | {badge}"
+                qc_item.setText(qc_text)
+                qc_item.setToolTip("\n".join(f"[{i.severity}] {i.check_type}: {i.description}" for i in l_issues[:10]))
+                qc_item.setForeground(
+                    QtGui.QBrush(QtGui.QColor(pal["status_crit"] if has_crit else pal["status_warn"]))
+                )
+            else:
+                qc_item.setText(rec.qc_status)
+                qc_item.setToolTip("Schema structure matches template.")
+                qc_item.setForeground(
+                    QtGui.QBrush(QtGui.QColor(pal["status_ok"] if rec.qc_status == "OK" else pal["status_crit"]))
+                )
+
+        n_iss = len(issues)
+        self.btn_schema_report.setText(f"Schema Issues ({n_iss})" if n_iss > 0 else "Schema OK (0)")
+        self.btn_schema_report.setVisible(True)
+        self._filter_audit_table()
+        self.audit_status_lbl.setText(
+            f"Done: {len(self.audit_records)} layers audited | Schema check: {n_iss} issue(s) found."
+        )
+
+    def _open_schema_report_dialog(self):
+        tpl_name = os.path.basename(self.schema_tpl_input.text().strip()) if self.schema_tpl_input.text().strip() else ""
+        dlg = SchemaReportDialog(self._schema_issues, template_label=tpl_name, parent=self)
+        dlg.exec()
 
     def _export_audit_excel(self):
         fp, _ = QtWidgets.QFileDialog.getSaveFileName(
@@ -1084,19 +1351,63 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
         self._refresh_rule_table()
         self.topo_status_lbl.setText(f"Auto-generated {added} topology rule(s).")
 
+    def _build_rule_dialog_layers_meta(self, rows: List[AuditRecord]) -> Dict[str, dict]:
+        """Build layers_metadata for Add/EditRuleDialog including detected ValueMap & Schema Template domains."""
+        # Pre-index domains from loaded Tab 1 Schema Template (if any)
+        tpl_domains_by_layer: Dict[str, Dict[str, dict]] = {}
+        if self._schema_template:
+            sel_map = self._schema_layer_selection or {}
+            for lspec in self._schema_template.get("layers", []):
+                lname = str(lspec.get("layer_name", "")).strip()
+                if not lname:
+                    continue
+                target_names = [lname.lower()]
+                paired = sel_map.get(lname)
+                if paired:
+                    target_names.append(paired.lower())
+                f_doms: Dict[str, dict] = {}
+                for fspec in lspec.get("fields", []):
+                    fn = str(fspec.get("name", "")).strip()
+                    vals = fspec.get("allowed_values")
+                    if fn and isinstance(vals, list) and vals:
+                        f_doms[fn.lower()] = {
+                            "values": [str(v).strip() for v in vals if str(v).strip()],
+                            "labels": dict(fspec.get("domain_labels") or {}),
+                        }
+                if f_doms:
+                    for tn in target_names:
+                        tpl_domains_by_layer.setdefault(tn, {}).update(f_doms)
+
+        meta: Dict[str, dict] = {}
+        for r in rows:
+            doms: Dict[str, dict] = {}
+            # 1. Layer's own QGIS ValueMap / GDB / GPKG coded-value domains
+            for f in (r.fields_info or []):
+                fn = str(f.get("name", "")).strip()
+                if fn and f.get("domain_values"):
+                    doms[fn.lower()] = {
+                        "values": list(f["domain_values"]),
+                        "labels": dict(f.get("domain_labels") or {}),
+                    }
+            # 2. Merge / supplement from Tab 1 Schema Template (if loaded)
+            for fn_low, dinfo in tpl_domains_by_layer.get(r.layer_name.lower(), {}).items():
+                if fn_low not in doms:
+                    doms[fn_low] = dinfo
+
+            meta[r.layer_name] = {
+                "geom_type": r.geom_type,
+                "category": r.geom_category,
+                "fields": [f.get("name", "") for f in (r.fields_info or []) if f.get("name")],
+                "domains": doms,
+            }
+        return meta
+
     def _open_add_rule_dialog(self):
         rows = self._selected_audit_records()
         if not rows:
             QtWidgets.QMessageBox.warning(self, "Warning", "Run Tab 1 Audit first to populate available layers.")
             return
-        meta = {
-            r.layer_name: {
-                "geom_type": r.geom_type,
-                "category": r.geom_category,
-                "fields": [f.get("name", "") for f in (r.fields_info or []) if f.get("name")],
-            }
-            for r in rows
-        }
+        meta = self._build_rule_dialog_layers_meta(rows)
         dlg = AddRuleDialog(meta, self)
         if dlg.exec() == QtWidgets.QDialog.Accepted:
             new_rules = dlg.get_rules(start_index=len(self.topology_rules) + 1)
@@ -1138,14 +1449,7 @@ class TopoAuditDockWidget(QtWidgets.QDockWidget):
 
         rule = self.topology_rules[row]
         rows = self._selected_audit_records()
-        meta = {
-            r.layer_name: {
-                "geom_type": r.geom_type,
-                "category": r.geom_category,
-                "fields": [f.get("name", "") for f in (r.fields_info or []) if f.get("name")],
-            }
-            for r in rows
-        }
+        meta = self._build_rule_dialog_layers_meta(rows)
         dlg = EditRuleDialog(rule, meta, self)
         if dlg.exec() == QtWidgets.QDialog.Accepted:
             dlg.apply_to_rule()

@@ -3,10 +3,10 @@ name=TopoAudit
 qgisMinimumVersion=3.22
 qgisMaximumVersion=3.99
 description=Multi-format Spatial Data Auditor, High-Performance Topology Validator & Interactive Repair Tool for QGIS.
-version=2.2.0
+version=2.3.0
 author=krisnaarimjaya
 email=krisnaarimjaya@gmail.com
-about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, PostGIS, and active QGIS project layers) and high-performance topology quality control. Includes 25 topology & geometry morphology rules (intra-layer and inter-layer) with vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters & Measurement CRS, in-place rule editing, incremental big-data QC workflow (Run Selected Rule Only, Keep/Merge Results, per-rule Result badges), Undo-safe right-click interactive repair with hover-highlight, automatic Light/Dark mode, multi-threaded adaptive-subdivide engine tested on 1.57M+ polygons, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
+about=TopoAudit is a PyQGIS Native plugin for multi-format spatial metadata & schema auditing (FileGDB, GeoPackage, Shapefile, GeoJSON, PostGIS, and active QGIS project layers) and high-performance topology & attribute quality control. Includes 29 built-in rules (intra-layer, inter-layer, geometry morphology, generalization displacement with RMSE/CE90 logging, and attribute/domain checks with QGIS ValueMap auto-detection), optional JSON/GPKG/GDB schema template validation in Tab 1, vector illustrations, bidirectional rule/layer cascading builder, customizable advanced parameters & Measurement CRS, in-place rule editing, incremental big-data QC workflow, Undo-safe right-click interactive repair with hover-highlight, automatic Light/Dark mode, online User Guide button, CRS-preserving GeoPackage/Excel/CSV exports, and rotating performance logging.
 tracker=https://github.com/krisnaarimjaya/topoaudit/issues
 repository=https://github.com/krisnaarimjaya/topoaudit
 homepage=https://github.com/krisnaarimjaya/topoaudit
@@ -17,7 +17,12 @@ experimental=False
 deprecated=False
 supportsQt6=True
 hasProcessingProvider=no
-changelog=2.2.0:
+changelog=2.3.0:
+  - Added INTER_MAX_DISPLACEMENT inter-layer generalization & positional displacement rule (Point, Line, Polygon) with per-key C++ FlagStoreFeatureGeometries R-tree indexing, 128-vertex reference slicing, last_tid tile cache, exact Triangle Inequality vertex skipping, automatic long-segment interior sampling, fast Bidirectional R-tree Symmetric Hausdorff option, displacement vector error markers, and automatic Mean/Max/RMSE/indicative CE90 logging.
+  - Added 3 first-class Attribute & Domain validation rules in Tab 2 Topology QC (now 29 built-in rules total) with vector QPainter illustrations, full Map Preview, Zoom & Flash, Save/Load Rules JSON, and GPKG/Excel/CSV export: ATTR_NOT_NULL (multi-field single-pass NULL/empty check), ATTR_DOMAIN_VALUES (auto-detects QGIS ValueMap / FileGDB / GeoPackage coded-value domains with checkable Pick dropdown + manual CSV), and ATTR_NUMERIC_INTERVAL (numeric multiple/step & min/max range check).
+  - Integrated optional Schema Template validation directly into Tab 1 Data Audit (supports JSON templates and reference .gdb/.gpkg/.shp/.geojson datasets across Active Project, Single File/GDB, and Batch Folder audits), including Select & Pair Template Layers (with Check Matched Only before Run Audit), Save Starter Template JSON, inline SCHEMA ERR status badges, and Schema Report dialog with Excel/CSV export.
+  - Added one-click User Guide button in the TopoAudit header bar linking to the complete docs/USER_GUIDE.md reference, fixed AddRuleDialog fixed-height layout (no vertical jumping or clipped descriptions), and reduced DockWidget minimum height so the status & progress bar stay visible in Docked, Pop-Out, and Maximized modes.
+  2.2.0:
   - Added 6 high-performance PyQGIS Native Inter-Layer Topology Rules (now 25 built-in rules) with multi-threading, dual-side Adaptive Subdivide, 128-vertex original-CRS line chunk pre-filtering, automatic smaller-layer indexing, and QPainter vector illustrations: INTER_LINE_MUST_NOT_INTERSECT_POLYGON, INTER_LINE_MUST_BE_COVERED_BY_POLYGON (with same-polygon centerline-drift & Max Drift Offset filters), INTER_LINE_MAX_CROSSINGS, INTER_POLYGON_MUST_NOT_OVERLAP_LAYER, INTER_POLYGON_MATCH_OVERLAP (overlap ratio), and INTER_POINT_MUST_COINCIDE_POINT.
   - Fixed Selected-Only filter synchronization when clearing Map Canvas preview selection.
   2.1.0:

@@ -171,16 +171,46 @@ def inspect_qgs_layer(
     else:
         pk_name = "FID"
 
-    for f in fields:
+    QGIS_NULL_SENTINEL = "{2839923C-8B7D-419E-B84B-CA2FE9B80EC7}"
+
+    for f_idx, f in enumerate(fields):
         fname = f.name()
-        fields_info.append(
-            {
-                "name": fname,
-                "type": f.typeName(),
-                "width": f.length(),
-                "precision": f.precision(),
-            }
-        )
+        f_entry = {
+            "name": fname,
+            "type": f.typeName(),
+            "width": f.length(),
+            "precision": f.precision(),
+        }
+        # Auto-detect QGIS ValueMap / FileGDB / GeoPackage coded-value domain
+        try:
+            ws = layer.editorWidgetSetup(f_idx)
+            if ws and ws.type() == "ValueMap":
+                raw_map = (ws.config() or {}).get("map")
+                dom_vals: List[str] = []
+                dom_labels: Dict[str, str] = {}
+                entries = []
+                if isinstance(raw_map, list):
+                    for item in raw_map:
+                        if isinstance(item, dict):
+                            entries.extend(item.items())
+                elif isinstance(raw_map, dict):
+                    entries.extend(raw_map.items())
+                for desc_k, code_v in entries:
+                    if code_v is None:
+                        continue
+                    s_code = str(code_v).strip()
+                    if not s_code or s_code == QGIS_NULL_SENTINEL:
+                        continue
+                    if s_code not in dom_labels:
+                        dom_vals.append(s_code)
+                        dom_labels[s_code] = str(desc_k).strip()
+                if dom_vals:
+                    f_entry["domain_values"] = dom_vals
+                    f_entry["domain_labels"] = dom_labels
+        except Exception as exc:
+            logging.getLogger("topoaudit_plugin").debug("ValueMap domain lookup skipped for %s: %s", fname, exc)
+
+        fields_info.append(f_entry)
         upper = fname.upper()
         if "GLOBALID" in upper or "GLOBAL_ID" in upper:
             has_globalid = True

@@ -148,6 +148,139 @@ class MultiSelectFieldButton(QtWidgets.QToolButton):
             self.setText(f"{', '.join(sel[:2])} (+{len(sel) - 2} more)")
 
 
+class DomainValuePickerWidget(QtWidgets.QWidget):
+    """
+    Hybrid CSV text input + checkable coded-value Domain Picker button.
+    Users can freely type comma-separated values OR click 'Pick...' to check/uncheck
+    from domains auto-detected via QGIS ValueMap / FileGDB / GeoPackage / Schema Template.
+    """
+
+    valueChanged = QtCore.pyqtSignal(str)
+
+    def __init__(self, initial_csv: str = "", placeholder: str = "", parent=None):
+        super().__init__(parent)
+        self._domain_values: List[str] = []
+        self._domain_labels: Dict[str, str] = {}
+        self._last_auto_csv: Optional[str] = None
+        self._syncing = False
+
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        self.edit = QtWidgets.QLineEdit(initial_csv)
+        if placeholder:
+            self.edit.setPlaceholderText(placeholder)
+        self.edit.textChanged.connect(self._on_edit_changed)
+        lay.addWidget(self.edit, 1)
+
+        self.pick_btn = QtWidgets.QToolButton()
+        self.pick_btn.setText("Pick...")
+        self.pick_btn.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.pick_btn.setEnabled(False)
+        self.pick_btn.setToolTip("No coded-value domain detected for the selected field")
+        lay.addWidget(self.pick_btn)
+
+        self._menu = QtWidgets.QMenu(self)
+        self._menu.aboutToShow.connect(self._rebuild_menu)
+        self.pick_btn.setMenu(self._menu)
+
+    def set_domain(self, values: List[str], labels: Optional[Dict[str, str]] = None, auto_fill: bool = True):
+        """Update available coded-value domain choices for the currently selected attribute field."""
+        self._domain_values = list(values or [])
+        self._domain_labels = dict(labels or {})
+        if self._domain_values:
+            self.pick_btn.setEnabled(True)
+            self.pick_btn.setText(f"Pick ({len(self._domain_values)})")
+            preview = ", ".join(
+                f"{v}={self._domain_labels[v]}" if v in self._domain_labels and self._domain_labels[v] != v else v
+                for v in self._domain_values[:6]
+            )
+            if len(self._domain_values) > 6:
+                preview += ", ..."
+            self.pick_btn.setToolTip(f"Pick from detected domain values: {preview}")
+            cur = self.edit.text().strip()
+            auto_csv = ", ".join(self._domain_values)
+            if auto_fill and (not cur or cur == self._last_auto_csv):
+                self._last_auto_csv = auto_csv
+                self.edit.setText(auto_csv)
+        else:
+            self.pick_btn.setEnabled(False)
+            self.pick_btn.setText("Pick...")
+            self.pick_btn.setToolTip("No coded-value domain detected for the selected field")
+
+    def _on_edit_changed(self, txt: str):
+        if not self._syncing:
+            self.valueChanged.emit(txt.strip())
+
+    def _rebuild_menu(self):
+        self._menu.clear()
+        if not self._domain_values:
+            return
+        cur_tokens = {v.strip() for v in self.edit.text().split(",") if v.strip()}
+
+        container = QtWidgets.QWidget(self._menu)
+        c_lay = QtWidgets.QVBoxLayout(container)
+        c_lay.setContentsMargins(6, 6, 6, 6)
+        c_lay.setSpacing(4)
+
+        btn_bar = QtWidgets.QHBoxLayout()
+        btn_bar.setSpacing(4)
+        b_all = QtWidgets.QPushButton("All")
+        b_all.setFixedHeight(22)
+        b_clr = QtWidgets.QPushButton("Clear")
+        b_clr.setFixedHeight(22)
+        btn_bar.addWidget(b_all)
+        btn_bar.addWidget(b_clr)
+        btn_bar.addStretch()
+        c_lay.addLayout(btn_bar)
+
+        lw = QtWidgets.QListWidget()
+        lw.setMinimumWidth(220)
+        lw.setMaximumHeight(200)
+        for v in self._domain_values:
+            desc = self._domain_labels.get(v, "")
+            label = f"{v} — {desc}" if (desc and desc != v) else v
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, v)
+            item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.Checked if v in cur_tokens else QtCore.Qt.Unchecked)
+            lw.addItem(item)
+        c_lay.addWidget(lw)
+
+        def _sync_from_list():
+            picked = [
+                str(lw.item(i).data(QtCore.Qt.UserRole))
+                for i in range(lw.count())
+                if lw.item(i).checkState() == QtCore.Qt.Checked
+            ]
+            new_csv = ", ".join(picked)
+            self._last_auto_csv = new_csv
+            self.edit.setText(new_csv)
+
+        lw.itemChanged.connect(lambda _it: _sync_from_list())
+        b_all.clicked.connect(
+            lambda: (
+                lw.blockSignals(True),
+                [lw.item(i).setCheckState(QtCore.Qt.Checked) for i in range(lw.count())],
+                lw.blockSignals(False),
+                _sync_from_list(),
+            )
+        )
+        b_clr.clicked.connect(
+            lambda: (
+                lw.blockSignals(True),
+                [lw.item(i).setCheckState(QtCore.Qt.Unchecked) for i in range(lw.count())],
+                lw.blockSignals(False),
+                _sync_from_list(),
+            )
+        )
+
+        wa = QtWidgets.QWidgetAction(self._menu)
+        wa.setDefaultWidget(container)
+        self._menu.addAction(wa)
+
+
 class FieldDetailDialog(QtWidgets.QDialog):
     """Pop-up dialog displaying attribute field definitions for a layer."""
 
@@ -210,8 +343,8 @@ class AddRuleDialog(QtWidgets.QDialog):
     def __init__(self, layers_metadata: Dict[str, Dict[str, Any]], parent=None):
         super().__init__(parent)
         self.setWindowTitle("Add Topology Rule(s)")
-        self.resize(800, 590)
-        self.setMinimumSize(680, 500)
+        self.resize(860, 720)
+        self.setMinimumSize(740, 620)
 
         # Keep only spatial layers (exclude non-spatial TABLE)
         self.layers_metadata: Dict[str, Dict[str, Any]] = {
@@ -243,9 +376,10 @@ class AddRuleDialog(QtWidgets.QDialog):
 
         pal = get_theme_palette(self)
 
-        # --- Top: Rule Illustration & Description Card ---
+        # --- Top: Rule Illustration & Description Card (fixed height so layout never jumps) ---
         preview_card = QtWidgets.QFrame()
         preview_card.setObjectName("previewCard")
+        preview_card.setFixedHeight(176)
         preview_card.setStyleSheet(
             f"QFrame#previewCard {{ background-color: {pal['preview_bg']}; "
             f"border: 1px solid {pal['preview_border']}; border-radius: 7px; }}"
@@ -255,7 +389,7 @@ class AddRuleDialog(QtWidgets.QDialog):
         p_lay.setSpacing(12)
 
         self.illustration = RuleIllustrationWidget(self)
-        p_lay.addWidget(self.illustration)
+        p_lay.addWidget(self.illustration, 0, QtCore.Qt.AlignVCenter)
 
         info_col = QtWidgets.QVBoxLayout()
         info_col.setSpacing(4)
@@ -272,7 +406,8 @@ class AddRuleDialog(QtWidgets.QDialog):
 
         self.hint_lbl = QtWidgets.QLabel()
         self.hint_lbl.setWordWrap(True)
-        self.hint_lbl.setStyleSheet(f"font-size: 9pt; color: {pal['preview_hint']};")
+        self.hint_lbl.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
+        self.hint_lbl.setStyleSheet(f"font-size: 8.8pt; color: {pal['preview_hint']};")
         info_col.addWidget(self.hint_lbl, 1)
 
         tip_lbl = QtWidgets.QLabel(
@@ -289,6 +424,7 @@ class AddRuleDialog(QtWidgets.QDialog):
         # --- Middle: Dual Checkable Lists (Rules <-> Target Layers) ---
         lists_splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         lists_splitter.setChildrenCollapsible(False)
+        lists_splitter.setMinimumHeight(210)
 
         # Left Pane: Topology Rules
         rules_box = QtWidgets.QGroupBox("1. Topology Rules (Multi-Select)")
@@ -399,13 +535,29 @@ class AddRuleDialog(QtWidgets.QDialog):
         opts_layout.setColumnStretch(3, 1)
         layout.addWidget(opts_frame)
 
-        # --- Dynamic Advanced Parameters Box (shown for rules with ParamSpecs) ---
+        # --- Dynamic Advanced Parameters Box (fixed height & always visible so layout never jumps) ---
         self.params_group = QtWidgets.QGroupBox("Advanced Parameters")
-        self.params_layout = QtWidgets.QGridLayout(self.params_group)
-        self.params_layout.setContentsMargins(10, 8, 10, 8)
+        self.params_group.setFixedHeight(132)
+        params_outer = QtWidgets.QVBoxLayout(self.params_group)
+        params_outer.setContentsMargins(6, 4, 6, 4)
+        params_outer.setSpacing(0)
+
+        self._params_scroll = QtWidgets.QScrollArea()
+        self._params_scroll.setWidgetResizable(True)
+        self._params_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self._params_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self._params_scroll.viewport().setAutoFillBackground(False)
+
+        self._params_inner = QtWidgets.QWidget()
+        self._params_inner.setAutoFillBackground(False)
+        self.params_layout = QtWidgets.QGridLayout(self._params_inner)
+        self.params_layout.setContentsMargins(4, 4, 4, 4)
         self.params_layout.setHorizontalSpacing(12)
         self.params_layout.setVerticalSpacing(6)
-        self.params_group.setVisible(False)
+        self.params_layout.setAlignment(QtCore.Qt.AlignTop)
+
+        self._params_scroll.setWidget(self._params_inner)
+        params_outer.addWidget(self._params_scroll)
         layout.addWidget(self.params_group)
 
         # Warning / Summary banner
@@ -545,13 +697,19 @@ class AddRuleDialog(QtWidgets.QDialog):
                 w.deleteLater()
 
         specs = getattr(meta, "param_specs", ())
+        self.params_group.setTitle(f"Advanced Parameters — {meta.display_name}")
         if not specs:
-            self.params_group.setVisible(False)
+            pal = get_theme_palette(self)
+            empty_lbl = QtWidgets.QLabel("No additional advanced parameters for this rule.")
+            empty_lbl.setStyleSheet(f"color: {pal['subtle_text']}; font-style: italic; font-size: 8.5pt;")
+            self.params_layout.addWidget(empty_lbl, 0, 0, 1, 4)
             return
 
-        self.params_group.setTitle(f"Advanced Parameters — {meta.display_name}")
         stored = self._rule_params.get(meta.code, {})
         avail_fields = self._available_fields_for_rule(meta)
+        avail_domains = self._available_domains_for_rule(meta)
+        domain_pickers: List[DomainValuePickerWidget] = []
+        field_combos: List[QtWidgets.QComboBox] = []
 
         for idx, spec in enumerate(specs):
             row = idx // 2
@@ -618,8 +776,24 @@ class AddRuleDialog(QtWidgets.QDialog):
                         code, s, "" if txt.strip() == "(None)" else txt.strip()
                     )
                 )
+                field_combos.append(combo)
                 self.params_layout.addWidget(lbl, row, col_base)
                 self.params_layout.addWidget(combo, row, col_base + 1)
+            elif spec.param_type == "domain_csv":
+                lbl = QtWidgets.QLabel(f"{spec.label}:")
+                lbl.setToolTip(spec.tooltip)
+                picker = DomainValuePickerWidget(
+                    initial_csv=str(current_val),
+                    placeholder=spec.placeholder,
+                    parent=self._params_inner,
+                )
+                picker.edit.setToolTip(spec.tooltip)
+                picker.valueChanged.connect(
+                    lambda txt, code=meta.code, s=spec: self._set_rule_param(code, s, txt)
+                )
+                domain_pickers.append(picker)
+                self.params_layout.addWidget(lbl, row, col_base)
+                self.params_layout.addWidget(picker, row, col_base + 1)
             elif spec.param_type == "crs_choice":
                 lbl = QtWidgets.QLabel(f"{spec.label}:")
                 lbl.setToolTip(spec.tooltip)
@@ -653,9 +827,42 @@ class AddRuleDialog(QtWidgets.QDialog):
                 self.params_layout.addWidget(lbl, row, col_base)
                 self.params_layout.addWidget(edit, row, col_base + 1)
 
+        # Wire field_single -> domain_csv auto-population & domain picker refresh
+        if field_combos and domain_pickers:
+            def _sync_domains_for_field(field_txt: str, auto_fill: bool = True):
+                fk = "" if field_txt.strip() == "(None)" else field_txt.strip().lower()
+                dinfo = avail_domains.get(fk, {})
+                vals = dinfo.get("values", [])
+                lbls = dinfo.get("labels", {})
+                for pk in domain_pickers:
+                    pk.set_domain(vals, lbls, auto_fill=auto_fill)
+
+            for fcb in field_combos:
+                fcb.currentTextChanged.connect(lambda txt: _sync_domains_for_field(txt, auto_fill=True))
+            _sync_domains_for_field(field_combos[0].currentText(), auto_fill=False)
+
         self.params_layout.setColumnStretch(1, 1)
         self.params_layout.setColumnStretch(3, 1)
         self.params_group.setVisible(True)
+
+    def _available_domains_for_rule(self, meta: RuleMetadata) -> Dict[str, dict]:
+        """Collect detected coded-value domains {field_lower: {values, labels}} for checked/compatible layers."""
+        target_names = [
+            name for name in self._checked_targets()
+            if self.layers_metadata.get(name, {}).get("category") in meta.target_categories
+        ]
+        if not target_names:
+            target_names = [
+                name for name, info in self.layers_metadata.items()
+                if info.get("category") in meta.target_categories
+            ]
+        merged: Dict[str, dict] = {}
+        for name in target_names:
+            doms = self.layers_metadata.get(name, {}).get("domains") or {}
+            for fk, dinfo in doms.items():
+                if fk not in merged and dinfo.get("values"):
+                    merged[fk] = dinfo
+        return merged
 
     def _set_rule_param(self, rule_code: str, spec, value: Any):
         bucket = self._rule_params.setdefault(rule_code, {})
@@ -1122,6 +1329,9 @@ class EditRuleDialog(QtWidgets.QDialog):
 
             avail_fields = list(self.layers_metadata.get(self.rule.target_layer, {}).get("fields") or [])
             avail_fields.sort(key=str.lower)
+            avail_domains = dict(self.layers_metadata.get(self.rule.target_layer, {}).get("domains") or {})
+            edit_field_combos: List[QtWidgets.QComboBox] = []
+            edit_domain_pickers: List[DomainValuePickerWidget] = []
 
             for idx, spec in enumerate(specs):
                 row = idx // 2
@@ -1180,8 +1390,22 @@ class EditRuleDialog(QtWidgets.QDialog):
                     combo.currentTextChanged.connect(
                         lambda txt, s=spec: self._set_param(s, "" if txt.strip() == "(None)" else txt.strip())
                     )
+                    edit_field_combos.append(combo)
                     params_lay.addWidget(lbl, row, col_base)
                     params_lay.addWidget(combo, row, col_base + 1)
+                elif spec.param_type == "domain_csv":
+                    lbl = QtWidgets.QLabel(f"{spec.label}:")
+                    lbl.setToolTip(spec.tooltip)
+                    picker = DomainValuePickerWidget(
+                        initial_csv=str(current_val),
+                        placeholder=spec.placeholder,
+                        parent=params_group,
+                    )
+                    picker.edit.setToolTip(spec.tooltip)
+                    picker.valueChanged.connect(lambda txt, s=spec: self._set_param(s, txt))
+                    edit_domain_pickers.append(picker)
+                    params_lay.addWidget(lbl, row, col_base)
+                    params_lay.addWidget(picker, row, col_base + 1)
                 elif spec.param_type == "crs_choice":
                     lbl = QtWidgets.QLabel(f"{spec.label}:")
                     lbl.setToolTip(spec.tooltip)
@@ -1213,6 +1437,19 @@ class EditRuleDialog(QtWidgets.QDialog):
                     edit.textChanged.connect(lambda txt, s=spec: self._set_param(s, txt.strip()))
                     params_lay.addWidget(lbl, row, col_base)
                     params_lay.addWidget(edit, row, col_base + 1)
+
+            if edit_field_combos and edit_domain_pickers:
+                def _sync_edit_domains(field_txt: str, auto_fill: bool = True):
+                    fk = "" if field_txt.strip() == "(None)" else field_txt.strip().lower()
+                    dinfo = avail_domains.get(fk, {})
+                    vals = dinfo.get("values", [])
+                    lbls = dinfo.get("labels", {})
+                    for pk in edit_domain_pickers:
+                        pk.set_domain(vals, lbls, auto_fill=auto_fill)
+
+                for fcb in edit_field_combos:
+                    fcb.currentTextChanged.connect(lambda txt: _sync_edit_domains(txt, auto_fill=True))
+                _sync_edit_domains(edit_field_combos[0].currentText(), auto_fill=False)
 
             layout.addWidget(params_group)
 
