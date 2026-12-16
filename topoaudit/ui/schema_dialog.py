@@ -485,7 +485,7 @@ class SchemaValidatorWidget(QtWidgets.QWidget):
             return
         all_layers = self._loaded_template.get("layers", [])
         n_total = len(all_layers)
-        n_fields = sum(len(l.get("fields", [])) for l in all_layers)
+        n_fields = sum(len(lspec.get("fields", [])) for lspec in all_layers)
         name = source_label or os.path.basename(self.template_path_edit.text().strip()) or "template"
         if self._selected_template_layers is None:
             self.template_info_lbl.setText(
