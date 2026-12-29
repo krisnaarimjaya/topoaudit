@@ -15,6 +15,9 @@ build/
 *.csv
 *.log
 
+# Internal development notes (keep local only)
+PROJECT_CONTEXT.md
+
 # IDE / OS
 .vscode/
 .idea/
